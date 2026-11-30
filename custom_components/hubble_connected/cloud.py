@@ -11,7 +11,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 from urllib.parse import quote
 
@@ -104,6 +104,7 @@ class HubbleCloudCamera:
     structure_device_keys: tuple[str, ...] = ()
     orbweb_sid: str | None = field(default=None, repr=False)
     orbweb_password: str | None = field(default=None, repr=False)
+    discovery_source: str = "unknown"
 
     @property
     def has_orbweb_credentials(self) -> bool:
@@ -435,7 +436,10 @@ class HubbleCloudClient:
                 len(subscriptions),
             )
 
-        cameras = {camera.registration_id: camera for camera in inventory}
+        cameras = {
+            camera.registration_id: replace(camera, discovery_source="owned")
+            for camera in inventory
+        }
         commands = {
             key: camera
             for key, camera in cameras.items()
@@ -469,6 +473,12 @@ class HubbleCloudClient:
                     raise
                 incomplete = True
             else:
+                camera = replace(
+                    camera,
+                    discovery_source=(
+                        "manual_id" if key in manual_ids else "subscription"
+                    ),
+                )
                 cameras[key] = camera
                 if key in manual_ids or camera.model_code == "3667":
                     commands[key] = camera

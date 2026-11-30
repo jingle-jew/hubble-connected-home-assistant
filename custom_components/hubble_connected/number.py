@@ -55,12 +55,15 @@ class HubbleImageNumber(HubbleLocalEntity, NumberEntity):
     _attr_native_max_value = IMAGE_LEVEL_MAX
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
-    _value_field: str
 
     @property
     def native_value(self) -> float | None:
         data = self.coordinator.data.get(self._host)
-        value = getattr(data, self._value_field) if data is not None else None
+        value = (
+            getattr(data, self._value_field)
+            if data is not None and self._value_field is not None
+            else None
+        )
         return float(value) if value is not None else None
 
     async def _async_set(

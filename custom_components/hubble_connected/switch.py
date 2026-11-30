@@ -73,6 +73,7 @@ class HubbleIndicatorLedSwitch(HubbleLocalSwitch):
     """Camera indicator LED control."""
 
     _attr_translation_key = "indicator_led"
+    _value_field = "blink_led"
     _attr_icon = "mdi:led-on"
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
@@ -103,6 +104,7 @@ class HubbleCeilingMountSwitch(HubbleLocalSwitch):
     """Vertical image flip used when the camera is ceiling-mounted."""
 
     _attr_translation_key = "ceiling_mount"
+    _value_field = "flipup"
     _attr_icon = "mdi:image-flip-vertical"
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:

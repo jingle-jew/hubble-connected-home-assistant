@@ -35,6 +35,7 @@ class HubbleLocalEntity(CoordinatorEntity[HubbleLocalCoordinator]):
     """Base entity attached to a physical Hubble camera device."""
 
     _attr_has_entity_name = True
+    _value_field: str | None = None
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator)
@@ -43,7 +44,14 @@ class HubbleLocalEntity(CoordinatorEntity[HubbleLocalCoordinator]):
     @property
     def available(self) -> bool:
         data = self.coordinator.data.get(self._host)
-        return data is not None and data.available
+        return (
+            data is not None
+            and data.available
+            and (
+                self._value_field is None
+                or getattr(data, self._value_field) is not None
+            )
+        )
 
     @property
     def device_info(self) -> DeviceInfo:

@@ -19,10 +19,11 @@ from .const import (
     DOMAIN,
 )
 from .entity import cloud_camera_device_info
-from .orbweb import (
+from .orbweb.pool import (
+    ORBWEB_CONNECTION_ERRORS,
+    RTSP_RECONNECT_DELAYS,
     OrbwebLanMappingPool,
-    OrbwebProtocolError,
-    OrbwebRendezvousError,
+    OrbwebStablePort,
 )
 from .restream import HubbleRestreamError, HubbleRtspRestreamManager
 from .rtsp import HubbleRtspEndpoint, stream_options_for_backend
@@ -76,6 +77,7 @@ async def async_setup_entry(
                         device_identifier=binding.device_identifier,
                         device_info=cloud_devices.get(binding.device_identifier),
                         backend="orbweb_lan",
+                        camera_alias=entry.runtime_data.camera_aliases[binding.key],
                         rtsp_port=binding.rtsp_port,
                         rtsp_path=binding.rtsp_path,
                         rtsp_username=binding.rtsp_username,
@@ -118,6 +120,7 @@ class HubbleConnectedCamera(Camera):
         model: str = "Hubble LAN camera",
         orbweb_mappings: OrbwebLanMappingPool | None = None,
         rtsp_restream: HubbleRtspRestreamManager | None = None,
+        camera_alias: str = "unknown",
     ) -> None:
         """Initialize the camera and Home Assistant camera internals."""
         Camera.__init__(self)
@@ -130,8 +133,12 @@ class HubbleConnectedCamera(Camera):
         self._rtsp_password = rtsp_password
         self._orbweb_mappings = orbweb_mappings
         self._rtsp_restream = rtsp_restream
+        self._camera_alias = camera_alias
+        self._orbweb_listener: OrbwebStablePort | None = None
+        self._orbweb_source_lock = asyncio.Lock()
         self._orbweb_refresh_task: asyncio.Task[None] | None = None
-        self._orbweb_stream_callback_installed = False
+        self._orbweb_callback_stream: Stream | None = None
+        self._removing = False
         self._stream_key = stream_key
         self._attr_unique_id = unique_id
         self._attr_device_info = device_info or DeviceInfo(
@@ -162,33 +169,15 @@ class HubbleConnectedCamera(Camera):
     async def stream_source(self) -> str | None:
         """Return the RTSP source consumed by Home Assistant/go2rtc."""
         if self._backend == "orbweb_lan":
-            if self._orbweb_mappings is None:
-                raise RuntimeError("Orbweb camera has no mapping provider")
             try:
-                mapping = await self._orbweb_mappings.async_get_stable_mapping(
-                    self._stream_key, self._rtsp_port
-                )
-            except (
-                EOFError,
-                OSError,
-                TimeoutError,
-                OrbwebProtocolError,
-                OrbwebRendezvousError,
-            ) as err:
-                self._endpoint = None
+                return (await self._async_orbweb_endpoint()).url
+            except ORBWEB_CONNECTION_ERRORS as err:
                 _LOGGER.debug(
-                    "Orbweb LAN stream is temporarily unavailable: %s",
+                    "Orbweb camera=%s stream_source=unavailable error=%s",
+                    self._camera_alias,
                     type(err).__name__,
                 )
                 return None
-            source_endpoint = HubbleRtspEndpoint(
-                host=mapping.host,
-                port=mapping.port,
-                path=self._rtsp_path,
-                username=self._rtsp_username,
-                password=self._rtsp_password,
-            )
-            self._endpoint = await self._async_normalize_endpoint(source_endpoint)
         if self._endpoint is None:
             raise RuntimeError("Hubble camera has no RTSP endpoint")
         return self._endpoint.url
@@ -199,29 +188,81 @@ class HubbleConnectedCamera(Camera):
         if (
             self._backend == "orbweb_lan"
             and stream is not None
-            and not self._orbweb_stream_callback_installed
+            and not self._removing
+            and stream is not self._orbweb_callback_stream
         ):
+            if self._orbweb_callback_stream is not None:
+                self._orbweb_callback_stream.set_update_callback(_ignore_stream_update)
             stream.set_update_callback(self._async_handle_stream_update)
-            self._orbweb_stream_callback_installed = True
+            self._orbweb_callback_stream = stream
         return stream
 
     @callback
     def _async_handle_stream_update(self) -> None:
         """Refresh an expired dynamic mapping when HA marks it unavailable."""
+        if self._removing:
+            return
         self.async_write_ha_state()
         stream = self.stream
-        if stream is None or stream.available or self._orbweb_refresh_task is not None:
+        if (
+            stream is None
+            or stream.available
+            or self._orbweb_refresh_task is not None
+            or (
+                self._orbweb_listener is not None
+                and not self._orbweb_listener.is_closed
+                and self._endpoint is not None
+                and self._endpoint.url == stream.source
+            )
+        ):
+            # HA already retries the same source on worker errors. A live
+            # stable listener renews its underlying tunnel on that connection.
             return
         self._orbweb_refresh_task = self.hass.async_create_task(
-            self._async_refresh_orbweb_source(),
-            name=f"hubble_orbweb_refresh_{self.entity_id}",
+            self._async_refresh_orbweb_source(stream),
+            name=f"hubble_orbweb_refresh_{self._camera_alias}",
         )
 
-    async def _async_refresh_orbweb_source(self) -> None:
-        """Replace an expired loopback endpoint and fast-restart HA stream."""
+    async def _async_refresh_orbweb_source(self, stream: Stream) -> None:
+        """Replace a stale listener or media source with bounded retries."""
         try:
-            if self._orbweb_mappings is None:
+            for attempt, delay in enumerate(RTSP_RECONNECT_DELAYS, start=1):
+                if delay:
+                    await asyncio.sleep(delay)
+                if self._removing or self.stream is not stream:
+                    return
+                try:
+                    endpoint = await self._async_orbweb_endpoint()
+                except ORBWEB_CONNECTION_ERRORS as err:
+                    _LOGGER.debug(
+                        "Orbweb camera=%s stream_refresh=failed attempt=%d error=%s",
+                        self._camera_alias,
+                        attempt,
+                        type(err).__name__,
+                    )
+                    continue
+                if self._removing or self.stream is not stream:
+                    return
+                changed = stream.source != endpoint.url
+                if changed:
+                    stream.update_source(endpoint.url)
+                _LOGGER.debug(
+                    "Orbweb camera=%s stream_refresh=ready "
+                    "attempt=%d source_changed=%s",
+                    self._camera_alias,
+                    attempt,
+                    changed,
+                )
                 return
+        finally:
+            self._orbweb_refresh_task = None
+
+    async def _async_orbweb_endpoint(self) -> HubbleRtspEndpoint:
+        if self._orbweb_mappings is None:
+            raise RuntimeError("Orbweb camera has no mapping provider")
+        async with self._orbweb_source_lock:
+            if self._removing:
+                raise ConnectionAbortedError("Orbweb camera is unloading")
             mapping = await self._orbweb_mappings.async_get_stable_mapping(
                 self._stream_key, self._rtsp_port
             )
@@ -233,22 +274,23 @@ class HubbleConnectedCamera(Camera):
                 password=self._rtsp_password,
             )
             endpoint = await self._async_normalize_endpoint(source_endpoint)
+            if self._removing or mapping.is_closed:
+                raise ConnectionAbortedError("Orbweb RTSP listener is no longer active")
+            self._orbweb_listener = mapping
             self._endpoint = endpoint
-            if self.stream is not None:
-                self.stream.update_source(endpoint.url)
-        except (
-            EOFError,
-            OSError,
-            TimeoutError,
-            OrbwebProtocolError,
-            OrbwebRendezvousError,
-        ) as err:
-            _LOGGER.debug(
-                "Orbweb LAN stream refresh failed temporarily: %s",
-                type(err).__name__,
-            )
-        finally:
+            return endpoint
+
+    async def async_will_remove_from_hass(self) -> None:
+        """Detach the stream callback and cancel recovery on unload."""
+        self._removing = True
+        if self._orbweb_callback_stream is not None:
+            self._orbweb_callback_stream.set_update_callback(_ignore_stream_update)
+            self._orbweb_callback_stream = None
+        if task := self._orbweb_refresh_task:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
             self._orbweb_refresh_task = None
+        await super().async_will_remove_from_hass()
 
     async def _async_normalize_endpoint(
         self, endpoint: HubbleRtspEndpoint
@@ -261,7 +303,11 @@ class HubbleConnectedCamera(Camera):
                 self._stream_key, endpoint
             )
         except HubbleRestreamError as err:
-            _LOGGER.warning("Hubble RTSP restream unavailable: %s", err)
+            _LOGGER.warning(
+                "Orbweb camera=%s restream=unavailable error=%s",
+                self._camera_alias,
+                type(err).__name__,
+            )
             return endpoint
 
     @property
@@ -273,3 +319,8 @@ class HubbleConnectedCamera(Camera):
                 "go2rtc_normalized" if self._rtsp_restream is not None else "direct"
             ),
         }
+
+
+@callback
+def _ignore_stream_update() -> None:
+    """Leave the detached Home Assistant stream with a no-op callback."""
