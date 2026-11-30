@@ -26,7 +26,8 @@ packet captures.
 For cloud-provisioned Orbweb cameras, the integration takes these steps:
 
 1. authenticate the user's account against the Hubble API;
-2. request the inventory of devices owned by that account;
+2. request the owned-device and subscription inventories and resolve eligible
+   subscription cameras by registration ID;
 3. obtain the selected camera's Orbweb session identifier and password;
 4. request Orbweb rendezvous candidates;
 5. negotiate encrypted tunnel key material;
@@ -65,6 +66,42 @@ Orbweb tunnel lifetimes can be shorter than a Home Assistant player session.
 The integration exposes a stable loopback RTSP port per camera and replaces the
 encrypted transport behind it. Consumers reconnect to the same local URL rather
 than retaining an expired dynamic mapping.
+
+Each mapped TCP channel delivers camera data through its own bounded queue.
+If a local client disconnects or stops reading, Orbweb closes that request with
+the native disconnect handshake and continues serving the other channels. Late
+data for a recently closed request still has to match its route and sequence.
+A remote transport error or invalid tunnel frame invalidates the mapping.
+
+The pool serializes authenticated tunnel setup per camera. The RTSP proxy tries
+again after transient connection failures with bounded backoff and shares a
+cooldown across concurrent opens for that camera. Home Assistant retries its
+existing stream source while the stable listener is alive. The integration only
+updates that source when the listener or its downstream RTSP endpoint changes.
+
+## Collecting Orbweb diagnostics
+
+1. Open **Settings → Devices & services → Hubble Connected**. From the
+   integration entry's menu, select **Enable debug logging**.
+2. Reload the integration to record discovery and backend selection. Open the
+   affected streams individually and then together. Note when each stream
+   starts, stalls, or resumes, and which camera it was.
+3. Select **Disable debug logging** to download the log, then select
+   **Download diagnostics** from the same menu. Share reviewed excerpts from
+   the `custom_components.hubble_connected` loggers and the reviewed diagnostics.
+
+The same runtime camera alias appears in discovery, capability, stream and
+tunnel messages. It renews when the integration reloads. The tunnel identifier
+changes for each connection attempt and the request number identifies a TCP
+channel within that tunnel. Camera capability observations describe getter
+results. A valid response establishes support for that read. A transport
+failure marks a getter temporarily unavailable, an inconclusive response is
+unknown, and an unsupported result requires existing model-specific evidence.
+Local control entities become available when their own getter responds.
+
+Keep credentials, account and device IDs, addresses, and RTSP URLs out of
+reports. Home Assistant's own stream loggers and historic
+`hubble_cloud_structure.json` files can contain device or network details.
 
 ## 3667 readings and controls
 

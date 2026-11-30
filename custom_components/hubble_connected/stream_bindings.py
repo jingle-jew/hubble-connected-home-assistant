@@ -39,6 +39,7 @@ class HubbleOrbwebStreamBinding:
     rtsp_username: str = field(default=DIRECT_RTSP_USERNAME, repr=False)
     rtsp_password: str = field(default=DIRECT_RTSP_PASSWORD, repr=False)
     model: str = "Hubble LAN camera"
+    registration_id: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,7 +86,9 @@ def build_orbweb_command_bindings(
         if normalize_mac(spec.cloud_mac or "")
     )
     local_by_registration_id = {
-        spec.cloud_registration_id: spec for spec in local_specs
+        spec.cloud_registration_id: spec
+        for spec in local_specs
+        if spec.cloud_registration_id is not None
     }
     bindings: list[HubbleOrbwebCommandBinding] = []
     for camera in cameras:
@@ -126,6 +129,34 @@ def build_orbweb_command_bindings(
             )
         )
     return tuple(bindings)
+
+
+def reconcile_orbweb_command_bindings(
+    streams: tuple[HubbleOrbwebStreamBinding, ...],
+    commands: tuple[HubbleOrbwebCommandBinding, ...],
+) -> tuple[tuple[HubbleOrbwebCommandBinding, ...], frozenset[str]]:
+    """Reject commands whose transport would overwrite another camera's route."""
+    streams_by_key = {binding.key: binding for binding in streams}
+    accepted: dict[str, HubbleOrbwebCommandBinding] = {}
+    conflicts: set[str] = set()
+    for command in commands:
+        stream = streams_by_key.get(command.key)
+        if stream is not None and (
+            stream.registration_id != command.registration_id
+            or stream.target_id != command.target_id
+            or stream.auth_password != command.auth_password
+            or stream.route_host != command.route_host
+            or stream.auth_account is not None
+        ):
+            conflicts.add(command.key)
+            continue
+        prior = accepted.setdefault(command.key, command)
+        if prior != command:
+            conflicts.add(command.key)
+    return (
+        tuple(binding for key, binding in accepted.items() if key not in conflicts),
+        frozenset(conflicts),
+    )
 
 
 def build_orbweb_stream_bindings(
@@ -209,6 +240,7 @@ def build_orbweb_stream_bindings(
                 route_host=spec.host,
                 target_id=camera.orbweb_sid,
                 auth_password=camera.orbweb_password,
+                registration_id=camera.registration_id,
             )
         )
 
@@ -232,6 +264,7 @@ def build_orbweb_stream_bindings(
                 route_host=None,
                 target_id=camera.orbweb_sid,
                 auth_password=camera.orbweb_password,
+                registration_id=camera.registration_id,
             )
         )
 
