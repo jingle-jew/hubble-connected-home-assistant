@@ -111,6 +111,18 @@ class _SocketWriter(_MemoryWriter):
         return None
 
 
+class _PacketWriter(_SocketWriter):
+    def __init__(self) -> None:
+        super().__init__(43000)
+        self.packets: asyncio.Queue[framing.BasePacket] = asyncio.Queue()
+
+    def write(self, data: bytes) -> None:
+        self.packets.put_nowait(framing.decode_packet(data))
+
+    async def next_packet(self) -> framing.BasePacket:
+        return await asyncio.wait_for(self.packets.get(), 1)
+
+
 class _FakeConnectionFactory:
     def __init__(self, responses_by_connection: list[bytes]) -> None:
         self.responses_by_connection = responses_by_connection
@@ -709,6 +721,156 @@ class OrbwebPortMappingTests(unittest.IsolatedAsyncioTestCase):
             )
 
         self.assertFalse(writer.closed)
+
+
+class OrbwebMultiplexingTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.reader = asyncio.StreamReader()
+        self.writer = _PacketWriter()
+        self.cipher = tunnel.TunnelCipher(b"c" * 16, b"v" * 16)
+        self.factory = _LoopbackServerFactory()
+        self.mapping = await port_mapping.async_open_port_mapping(
+            self.reader,
+            self.writer,
+            self.cipher,
+            additional_remote_ports=(80,),
+            keepalive_initial_delay=60,
+            server_factory=self.factory,
+            log_context="camera=CAM-test tunnel=synthetic",
+        )
+        self.addAsyncCleanup(self.mapping.async_close)
+
+    async def _open_consumer(self, index: int, writer: _SocketWriter):
+        reader = asyncio.StreamReader()
+        self.factory.callbacks[index](reader, writer)
+        announcement = tunnel.MappingAnnouncement.parse(await self.writer.next_packet())
+        return reader, announcement
+
+    def _receive(self, announcement, operation: int, data: bytes = b"") -> None:
+        frame = tunnel.encode_tunnel_packet(
+            tunnel.TunnelHeader(
+                announcement.request_id,
+                operation,
+                tunnel.TunnelStreamRole.CONNECTOR,
+                announcement.remote_port,
+                announcement.local_port,
+            ),
+            data,
+            self.cipher,
+        )
+        self.reader.feed_data(framing.encode_packet(frame))
+
+    async def _next_control(self, announcement, operation: int) -> None:
+        frame = tunnel.decode_tunnel_packet(
+            await self.writer.next_packet(), self.cipher
+        )
+        self.assertEqual(frame.header.request_id, announcement.request_id)
+        self.assertEqual(frame.header.operation, operation)
+
+    async def test_local_write_reset_preserves_commands_and_validates_late_data(self):
+        video_writer = _SocketWriter(55001)
+        secret = "rtsp://test-login:test-password@192.0.2.10/blinkhd"
+
+        async def reset():
+            raise ConnectionResetError(secret)
+
+        video_writer.drain = reset
+        commands_writer = _SocketWriter(55002)
+        _, video = await self._open_consumer(0, video_writer)
+        commands_reader, commands = await self._open_consumer(1, commands_writer)
+
+        with self.assertLogs(port_mapping.__name__, "DEBUG") as logs:
+            self._receive(video, 0, b"private-media-payload")
+            await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+            self._receive(video, tunnel.TunnelOperation.DISCONNECT_RESPONSE)
+            await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_CONFIRM)
+            self._receive(video, 1, b"late private media")
+
+            commands_reader.feed_data(b"read-only command")
+            frame = tunnel.decode_tunnel_packet(
+                await self.writer.next_packet(), self.cipher
+            )
+            self.assertEqual(frame.header.request_id, commands.request_id)
+            self.assertEqual(frame.payload, b"read-only command")
+            self._receive(commands, 0, b"command reply")
+            self._receive(commands, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+            await self._next_control(
+                commands, tunnel.TunnelOperation.DISCONNECT_RESPONSE
+            )
+            self._receive(commands, tunnel.TunnelOperation.DISCONNECT_CONFIRM)
+            self._receive(video, 3, b"invalid sequence for the retired request")
+            await asyncio.wait_for(self.mapping._reader_task, 1)
+            await self.mapping.async_close()
+
+        self.assertEqual(commands_writer.data, b"command reply")
+        self.assertIsInstance(self.mapping.terminal_error, framing.OrbwebProtocolError)
+        output = "\n".join(logs.output)
+        self.assertIn("error_scope=local_client", output)
+        self.assertIn("first_data_ms=", output)
+        self.assertIn("bytes_to_camera=17 bytes_from_camera=13", output)
+        self.assertIn("error_scope=protocol", output)
+        for private in (secret, "192.0.2.10", "test-password", "private-media-payload"):
+            self.assertNotIn(private, output)
+
+    async def test_concurrent_local_read_reset_and_remote_disconnect(self):
+        writer = _SocketWriter(55001)
+        reader, video = await self._open_consumer(0, writer)
+        reader.set_exception(ConnectionResetError("private local device"))
+        await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+        # The camera can also initiate its own disconnect before replying.
+        self._receive(video, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+        self._receive(video, tunnel.TunnelOperation.DISCONNECT_RESPONSE)
+        self._receive(video, tunnel.TunnelOperation.DISCONNECT_CONFIRM)
+        await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_RESPONSE)
+        await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_CONFIRM)
+        self.assertIsNone(self.mapping.terminal_error)
+        await asyncio.gather(self.mapping.async_close(), self.mapping.async_close())
+        self.assertTrue(writer.closed)
+        self.assertFalse(self.mapping._local_tasks)
+
+    async def test_slow_local_video_cannot_block_other_channels(self):
+        video_writer = _SocketWriter(55001)
+        started = asyncio.Event()
+
+        async def block():
+            started.set()
+            await asyncio.Future()
+
+        video_writer.drain = block
+        commands_writer = _SocketWriter(55002)
+        _, video = await self._open_consumer(0, video_writer)
+        _, commands = await self._open_consumer(1, commands_writer)
+        with patch.object(port_mapping, "MAX_PENDING_BYTES", 32):
+            self._receive(video, 0, b"video")
+            await asyncio.wait_for(started.wait(), 1)
+            self._receive(commands, 0, b"command reply")
+            self._receive(commands, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+            await self._next_control(
+                commands, tunnel.TunnelOperation.DISCONNECT_RESPONSE
+            )
+            self._receive(video, 1, b"x" * 32)
+            self._receive(video, 2, b"queue overflow")
+            await self._next_control(video, tunnel.TunnelOperation.DISCONNECT_REQUEST)
+        self.assertEqual(commands_writer.data, b"command reply")
+        self.assertIsNone(self.mapping.terminal_error)
+        await self.mapping.async_close()
+        self.assertFalse(self.mapping._local_tasks)
+
+    async def test_remote_read_reset_still_closes_whole_tunnel(self):
+        writer = _SocketWriter(55001)
+        await self._open_consumer(0, writer)
+        error = ConnectionResetError("private-target at 192.0.2.1")
+        with self.assertLogs(port_mapping.__name__, "DEBUG") as logs:
+            self.reader.set_exception(error)
+            await asyncio.wait_for(self.mapping._reader_task, 1)
+            await self.mapping.async_close()
+        self.assertIs(self.mapping.terminal_error, error)
+        self.assertTrue(writer.closed)
+        self.assertFalse(self.mapping._local_tasks)
+        output = "\n".join(logs.output)
+        self.assertIn("error_scope=remote_transport", output)
+        self.assertNotIn("private-target", output)
+        self.assertNotIn("192.0.2.1", output)
 
 
 class OrbwebAuthenticationTests(unittest.IsolatedAsyncioTestCase):
@@ -2070,6 +2232,45 @@ class OrbwebLanClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listener.closed)
         self.assertTrue(writer.closed)
 
+    async def test_control_failure_closes_mapping_already_accepted(self) -> None:
+        mapping = _AuthenticatedFakeMapping()
+        accepted = asyncio.Event()
+
+        class Listener(_FakeLanTunnelListener):
+            async def async_accept_port_mapping(self, **_kwargs):
+                accepted.set()
+                return mapping
+
+        listener = Listener(mapping)
+
+        async def open_listener(_servers, **_kwargs):
+            return listener
+
+        async def connect_control(_host, _port):
+            await accepted.wait()
+            return asyncio.StreamReader(), _SocketWriter(43000)
+
+        reject = AsyncMock(
+            side_effect=control.RendezvousControlRejected(
+                framing.OrbwebCommand.CONN_REG_CLIENT_FAIL
+            )
+        )
+        with self.assertRaises(control.RendezvousControlRejected):
+            await lan_client.async_open_lan_rtsp_mapping(
+                rendezvous.RendezvousServers(
+                    "tat.example.invalid", "relay.example.invalid"
+                ),
+                target_id=self._TARGET,
+                identity=identity.OrbwebClientIdentity(self._TOKEN),
+                local_addresses=("192.0.2.10",),
+                connection_factory=connect_control,
+                direct_listener_opener=open_listener,
+                control_exchange=reject,
+            )
+
+        self.assertTrue(mapping.closed)
+        self.assertTrue(listener.closed)
+
     async def test_authenticates_mapped_port_before_returning(self) -> None:
         mapping = _AuthenticatedFakeMapping()
         listener = _FakeLanTunnelListener(mapping)
@@ -2191,6 +2392,23 @@ class OrbwebLanMappingPoolTests(unittest.IsolatedAsyncioTestCase):
                 server.close()
                 await server.wait_closed()
 
+    async def test_replaces_a_listener_which_stopped_serving_without_opening_tunnel(
+        self,
+    ):
+        open_mapping = AsyncMock()
+        mapping_pool = pool.OrbwebLanMappingPool(
+            object(), {"camera-key": "private-target"}, mapping_opener=open_mapping
+        )
+        self.addAsyncCleanup(mapping_pool.async_close)
+        first = await mapping_pool.async_get_stable_mapping("camera-key")
+        self.assertIs(await mapping_pool.async_get_stable_mapping("camera-key"), first)
+        first._server.close()
+        second = await mapping_pool.async_get_stable_mapping("camera-key")
+        self.assertIsNot(first, second)
+        self.assertTrue(first.is_closed)
+        self.assertFalse(second.is_closed)
+        open_mapping.assert_not_awaited()
+
     async def test_reuses_mapping_and_replaces_closed_transport(self) -> None:
         rendezvous_client = _PoolRendezvousClient()
         mappings: list[_PoolMapping] = []
@@ -2294,6 +2512,117 @@ class OrbwebLanMappingPoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, (reader, writer))
         connector.assert_awaited_once_with("127.0.0.1", 38413)
         await mapping_pool.async_close()
+
+    async def test_rtsp_retries_failed_setup_without_opening_parallel_tunnels(self):
+        calls = []
+        failure = "rtsp://secret:token@192.0.2.14/blinkhd"
+
+        async def open_mapping(_servers, *, target_id, log_context, **_kwargs):
+            calls.append((target_id, log_context))
+            if len(calls) == 1:
+                raise TimeoutError(failure)
+            return _PoolMapping(45000 + len(calls))
+
+        mapping_pool = pool.OrbwebLanMappingPool(
+            object(),
+            {"camera-1": "private-sid-1", "camera-2": "private-sid-2"},
+            rendezvous_client=_PoolRendezvousClient(),
+            source_address_resolver=lambda _host: asyncio.sleep(0, result="192.0.2.20"),
+            mapping_opener=open_mapping,
+        )
+        self.addAsyncCleanup(mapping_pool.async_close)
+        connector = AsyncMock(return_value=(object(), object()))
+        with (
+            self.assertLogs(pool.__name__, "DEBUG") as logs,
+            patch.object(pool.asyncio, "open_connection", connector),
+        ):
+            first, duplicate = await asyncio.gather(
+                mapping_pool._async_connect_upstream("camera-1", 6667),
+                mapping_pool._async_connect_upstream("camera-1", 6667),
+            )
+            second = await mapping_pool.async_get_mapping("camera-2")
+            second_before_retry = await mapping_pool.async_get_mapping("camera-2")
+
+        self.assertEqual(first, duplicate)
+        self.assertIs(second, second_before_retry)
+        self.assertIsNot(second, await mapping_pool.async_get_mapping("camera-1"))
+        self.assertEqual(
+            [target for target, _ in calls],
+            ["private-sid-1", "private-sid-1", "private-sid-2"],
+        )
+        self.assertEqual(len({context for _, context in calls}), 3)
+        self.assertTrue(calls[0][1].startswith("camera=CAM-01 "))
+        self.assertTrue(calls[1][1].startswith("camera=CAM-01 "))
+        self.assertTrue(calls[2][1].startswith("camera=CAM-02 "))
+        output = "\n".join(logs.output)
+        self.assertIn("error_scope=timeout", output)
+        self.assertIn("rtsp_connect=recovered", output)
+        for private in (failure, "private-sid-1", "private-sid-2", "192.0.2.20"):
+            self.assertNotIn(private, output)
+
+    async def test_pool_close_cancels_an_inflight_mapping(self):
+        started = asyncio.Event()
+        finished = asyncio.Event()
+
+        async def open_mapping(_servers, **_kwargs):
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                finished.set()
+
+        mapping_pool = pool.OrbwebLanMappingPool(
+            object(),
+            {"camera-1": "private-sid-1"},
+            rendezvous_client=_PoolRendezvousClient(),
+            source_address_resolver=lambda _host: asyncio.sleep(0, result="192.0.2.20"),
+            mapping_opener=open_mapping,
+        )
+        task = asyncio.create_task(mapping_pool.async_get_mapping("camera-1"))
+        self.addCleanup(task.cancel)
+        await asyncio.wait_for(started.wait(), 1)
+        await asyncio.wait_for(mapping_pool.async_close(), 1)
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertTrue(finished.is_set())
+        self.assertFalse(mapping_pool._opening)
+        self.assertFalse(mapping_pool._mappings)
+
+    async def test_stable_listener_closes_with_active_clients_and_relays(self):
+        upstream_read = asyncio.get_running_loop().create_future()
+        upstream_closed = asyncio.Event()
+
+        async def handle_upstream(reader, writer):
+            try:
+                upstream_read.set_result(await reader.readexactly(4))
+                await reader.read()
+            finally:
+                writer.close()
+                await writer.wait_closed()
+                upstream_closed.set()
+
+        server = await asyncio.start_server(handle_upstream, "127.0.0.1", 0)
+        self.addAsyncCleanup(server.wait_closed)
+        self.addCleanup(server.close)
+
+        async def connect_upstream():
+            return await asyncio.open_connection(
+                "127.0.0.1", server.sockets[0].getsockname()[1]
+            )
+
+        stable = pool.OrbwebStablePort(connect_upstream)
+        await stable.async_start()
+        self.addAsyncCleanup(stable.async_close)
+        reader, writer = await asyncio.open_connection(stable.host, stable.port)
+        self.addAsyncCleanup(writer.wait_closed)
+        self.addCleanup(writer.close)
+        writer.write(b"RTSP")
+        self.assertEqual(await asyncio.wait_for(upstream_read, 1), b"RTSP")
+        await asyncio.wait_for(stable.async_close(), 1)
+        self.assertEqual(await asyncio.wait_for(reader.read(), 1), b"")
+        await asyncio.wait_for(upstream_closed.wait(), 1)
+        self.assertFalse(stable._client_tasks)
+        self.assertFalse(stable._writers)
 
 
 def _host_nic_response_payload(
