@@ -8,10 +8,12 @@ without a live account and to replace the transport independently later.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from contextlib import nullcontext
+from dataclasses import dataclass, field, replace
 from typing import Any, TypeVar
 from urllib.parse import quote
 
@@ -63,6 +65,10 @@ class HubbleCloudCannotConnect(HubbleCloudError):
     """The cloud endpoint could not be reached."""
 
 
+class HubbleCloudJobTimeout(HubbleCloudCannotConnect):
+    """The device job remained pending for the entire polling period."""
+
+
 class HubbleCloudProtocolError(HubbleCloudError):
     """The cloud returned an unsupported response."""
 
@@ -104,6 +110,8 @@ class HubbleCloudCamera:
     structure_device_keys: tuple[str, ...] = ()
     orbweb_sid: str | None = field(default=None, repr=False)
     orbweb_password: str | None = field(default=None, repr=False)
+
+    account_listed: bool = False
 
     @property
     def has_orbweb_credentials(self) -> bool:
@@ -304,6 +312,15 @@ class HubbleCloudClient:
         self._session = session
         self._base_url = base_url.rstrip("/")
         self._job_poll_interval = job_poll_interval
+        self._observe = None
+
+    def observed(self, observe):
+        """Scope diagnostic observations to this caller, sharing HA's HTTP session."""
+        client = HubbleCloudClient(
+            self._session, self._base_url, job_poll_interval=self._job_poll_interval
+        )
+        client._observe = observe
+        return client
 
     async def async_authenticate(self, login: str, password: str) -> HubbleCloudSession:
         """Exchange account credentials for a short cloud API token."""
@@ -435,7 +452,10 @@ class HubbleCloudClient:
                 len(subscriptions),
             )
 
-        cameras = {camera.registration_id: camera for camera in inventory}
+        cameras = {
+            camera.registration_id: replace(camera, account_listed=True)
+            for camera in inventory
+        }
         commands = {
             key: camera
             for key, camera in cameras.items()
@@ -469,6 +489,7 @@ class HubbleCloudClient:
                     raise
                 incomplete = True
             else:
+                camera = replace(camera, account_listed=key in subscriptions)
                 cameras[key] = camera
                 if key in manual_ids or camera.model_code == "3667":
                     commands[key] = camera
@@ -560,7 +581,7 @@ class HubbleCloudClient:
             value = parser(job_payload)
             if value is not None:
                 return value
-        raise HubbleCloudCannotConnect("Cloud command job timed out")
+        raise HubbleCloudJobTimeout("Cloud command job timed out")
 
     async def _async_json_request(
         self,
@@ -571,6 +592,17 @@ class HubbleCloudClient:
         profile: str = DEFAULT_CLOUD_PROFILE,
         **kwargs: Any,
     ) -> Any:
+        observation = self._observe(method, path) if self._observe else nullcontext()
+        with observation as exchange:
+            return await self._async_send_json(
+                method, path, authentication, profile, exchange, kwargs
+            )
+
+    async def _async_send_json(
+        self, method, path, authentication, profile, exchange, kwargs
+    ):
+        if exchange is not None:
+            kwargs["allow_redirects"] = False
         try:
             request = getattr(self._session, method)
             async with request(
@@ -580,13 +612,27 @@ class HubbleCloudClient:
                 **kwargs,
             ) as response:
                 status = int(response.status)
+                if exchange is not None:
+                    exchange.response(status, response.content_type)
                 # A rejected login may have an empty or non-JSON body.
                 if status in {401, 403} or (path == AUTH_PATH and status == 424):
                     raise HubbleCloudAuthError(
                         "Cloud credentials or token were rejected"
                     )
-                payload = await response.json(content_type=None)
-        except HubbleCloudAuthError:
+                if exchange is None:
+                    payload = await response.json(content_type=None)
+                else:
+                    # Cap decompressed bytes even for chunked/compressed inventories.
+                    body = bytearray()
+                    async for chunk in response.content.iter_chunked(16384):
+                        body.extend(chunk)
+                        if len(body) > 1024 * 1024:
+                            raise HubbleCloudProtocolError(
+                                "Cloud discovery response too large"
+                            )
+                    payload = json.loads(body)
+                    exchange.decoded(payload)
+        except (HubbleCloudAuthError, HubbleCloudProtocolError):
             raise
         except (OSError, TimeoutError) as err:
             raise HubbleCloudCannotConnect(str(err)) from err

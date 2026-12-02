@@ -56,6 +56,7 @@ After setup, Home Assistant can open the stream without your phone.
 - [Installation and configuration](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/Installation-and-configuration)
 - [Devices and features](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/Devices-and-features)
 - [Connections and protocols](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/Connections-and-protocols)
+- [Experimental capability discovery](docs/capability-discovery.md)
 - [Troubleshooting and diagnostics](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/Troubleshooting-and-diagnostics) · [FAQ](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/FAQ)
 - [Development and contributing](https://github.com/jingle-jew/hubble-connected-home-assistant/wiki/Development-and-contributing)
 

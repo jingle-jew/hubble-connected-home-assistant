@@ -13,14 +13,17 @@ from homeassistant.components.go2rtc import _DATA_GO2RTC
 from homeassistant.components.go2rtc.const import HA_MANAGED_URL
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .capability_probe import ProbeStore
 from .cloud import (
     HubbleCloudCamera,
     HubbleCloudClient,
     HubbleCloudError,
+    HubbleCloudSession,
     parse_cloud_camera_ids,
 )
 from .const import (
@@ -61,6 +64,7 @@ from .local import (
 )
 from .manual_orbweb import ManualOrbwebCamera, build_manual_orbweb_camera
 from .orbweb import OrbwebLanMappingPool
+from .probe_action import register_probe_action
 from .restream import HubbleRestreamError, HubbleRtspRestreamManager
 from .rtsp import HubbleRtspEndpoint, async_probe_rtsp_candidates
 from .stream_bindings import (
@@ -72,12 +76,16 @@ from .stream_bindings import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
 @dataclass(slots=True)
 class HubbleRuntimeData:
     """Runtime state shared by Hubble Connected entities."""
 
+    probe: ProbeStore
+    cloud_client: HubbleCloudClient | None
+    cloud_session: HubbleCloudSession | None
     local_camera_specs: tuple[HubbleLocalCameraSpec, ...]
     local_entity_specs: tuple[HubbleLocalCameraSpec, ...]
     image_level_entity_specs: tuple[HubbleLocalCameraSpec, ...]
@@ -143,6 +151,12 @@ async def async_migrate_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> 
         options=options,
         version=2,
     )
+    return True
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register the on-demand diagnostic action."""
+    register_probe_action(hass)
     return True
 
 
@@ -364,6 +378,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
     )
     rtsp_restream = _create_rtsp_restream(hass, rtsp_normalization_keys)
     entry.runtime_data = HubbleRuntimeData(
+        probe=ProbeStore(),
+        cloud_client=cloud_client,
+        cloud_session=cloud_session,
         local_camera_specs=local_camera_specs,
         local_entity_specs=local_entity_specs,
         image_level_entity_specs=image_level_entity_specs,
@@ -413,6 +430,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> b
     """Unload a Hubble Connected config entry."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        await entry.runtime_data.probe.cancel()
         if entry.runtime_data.rtsp_restream is not None:
             try:
                 await entry.runtime_data.rtsp_restream.async_close()

@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
+from dataclasses import field as private_field
 from typing import TypeVar
 from urllib.parse import quote
 
@@ -28,6 +30,7 @@ class HubbleLocalProtocolError(HubbleLocalError):
 
 
 ParsedValue = TypeVar("ParsedValue")
+MAX_HTTP_RESPONSE_SIZE = 64 * 1024
 IMAGE_LEVEL_MIN = 1
 IMAGE_LEVEL_MAX = 8
 IMAGE_LEVEL_UNSAFE_MODEL_CODES = frozenset({"0667"})
@@ -178,6 +181,92 @@ def parse_mac_address(response: str) -> str:
             f"Unexpected MAC address response: {response[:80]!r}"
         )
     return ":".join(compact[index : index + 2] for index in range(0, 12, 2))
+
+
+@dataclass(frozen=True, slots=True)
+class CommandReply:
+    """A bounded command reply. Free-form device content stays private."""
+
+    status: int
+    media_type: str
+    body: str = private_field(repr=False)
+
+
+async def async_command_reply(
+    host: str, port: int, host_header: str, command: str, value: str | None = None
+) -> CommandReply:
+    """Read one fragmented, connection-close HTTP reply from a known command route."""
+    path = f"/?action=command&command={quote(command, safe='')}"
+    if value is not None:
+        path += f"&value={quote(value, safe='')}"
+    request = (
+        f"GET {path} HTTP/1.1\r\nHost: {host_header}\r\n"
+        "Accept: text/plain\r\nConnection: close\r\n\r\n"
+    )
+    reader, writer = await asyncio.open_connection(host, port)
+    try:
+        writer.write(request.encode("ascii"))
+        await writer.drain()
+        return await _async_read_command_reply(reader)
+    finally:
+        writer.close()
+        with suppress(OSError):
+            await writer.wait_closed()
+
+
+async def _async_read_command_reply(reader: asyncio.StreamReader) -> CommandReply:
+    try:
+        header = await reader.readuntil(b"\r\n\r\n")
+    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError) as err:
+        raise HubbleLocalProtocolError("Incomplete HTTP header") from err
+    lines = header.split(b"\r\n")
+    match = re.fullmatch(rb"HTTP/1\.[01] ([1-5][0-9]{2})(?: .*)?", lines[0])
+    if not match or len(header) > MAX_HTTP_RESPONSE_SIZE:
+        raise HubbleLocalProtocolError("Invalid HTTP header")
+    status = int(match[1])
+    media_type = "unspecified"
+    length = None
+    for line in lines[1:]:
+        key, _, raw = line.partition(b":")
+        if key.lower() == b"content-length":
+            if not re.fullmatch(rb"[0-9]{1,8}", raw.strip()) or length is not None:
+                raise HubbleLocalProtocolError("Invalid HTTP content length")
+            length = int(raw.strip())
+        if key.lower() == b"content-type":
+            mime = raw.split(b";")[0].strip().lower()
+            media_type = (
+                mime.decode()
+                if mime in {b"text/plain", b"text/html", b"application/json"}
+                else "other"
+            )
+    if status != 200:
+        return CommandReply(status, media_type, "")
+    maximum = MAX_HTTP_RESPONSE_SIZE - len(header)
+    if length is not None:
+        if length > maximum:
+            raise HubbleLocalProtocolError("HTTP response exceeds the size limit")
+        try:
+            body = await reader.readexactly(length)
+        except asyncio.IncompleteReadError as err:
+            raise HubbleLocalProtocolError("Incomplete HTTP body") from err
+    else:
+        body = bytearray()
+        while True:
+            try:
+                part = await reader.read(16384)
+            except ConnectionResetError:
+                if not body:
+                    raise
+                break
+            if not part:
+                break
+            body.extend(part)
+            if len(body) > maximum:
+                raise HubbleLocalProtocolError("HTTP response exceeds the size limit")
+    try:
+        return CommandReply(status, media_type, body.decode("utf-8").strip())
+    except UnicodeDecodeError as err:
+        raise HubbleLocalProtocolError("Invalid HTTP body encoding") from err
 
 
 class HubbleLocalClient:
@@ -402,43 +491,27 @@ class HubbleLocalClient:
     async def _async_command(
         self, command: str, timeout: float = 5.0, value: str | None = None
     ) -> str:
-        path = f"/?action=command&command={quote(command, safe='')}"
-        if value is not None:
-            path += f"&value={quote(value, safe='')}"
-        host_header = self.spec.host
-        if ":" in host_header:
-            host_header = f"[{host_header}]"
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            f"Host: {host_header}\r\n"
-            "Accept: text/plain\r\n"
-            "Connection: close\r\n\r\n"
-        )
         try:
             async with self._request_lock, asyncio.timeout(timeout):
-                reader, writer = await asyncio.open_connection(self.spec.host, 80)
-                try:
-                    writer.write(request.encode("ascii"))
-                    await writer.drain()
-                    raw_response = await reader.read(64 * 1024)
-                finally:
-                    writer.close()
-                    await writer.wait_closed()
+                reply = await self._async_reply(command, value)
         except (TimeoutError, OSError) as err:
-            raise HubbleLocalCannotConnect(str(err)) from err
+            raise HubbleLocalCannotConnect(type(err).__name__) from err
+        if reply.status != 200:
+            raise HubbleLocalProtocolError(f"HTTP status {reply.status}")
+        return reply.body
 
-        header, separator, body = raw_response.partition(b"\r\n\r\n")
-        if not separator:
-            raise HubbleLocalProtocolError("Incomplete HTTP response")
-        status_line = header.split(b"\r\n", 1)[0]
-        try:
-            _protocol, status, _reason = status_line.decode("ascii").split(" ", 2)
-            status_code = int(status)
-        except (UnicodeDecodeError, ValueError) as err:
-            raise HubbleLocalProtocolError("Invalid HTTP status line") from err
-        if status_code != 200:
-            raise HubbleLocalProtocolError(f"HTTP status {status_code}")
-        try:
-            return body.decode("utf-8").strip()
-        except UnicodeDecodeError as err:
-            raise HubbleLocalProtocolError("Response is not UTF-8 text") from err
+    async def async_read_reply(
+        self, getter: str, verify: Callable[[], Awaitable[None]]
+    ) -> CommandReply:
+        """Read one registered getter while respecting the normal polling lock."""
+        async with self._request_lock:
+            await verify()
+            return await self._async_reply(getter)
+
+    async def _async_reply(
+        self, command: str, value: str | None = None
+    ) -> CommandReply:
+        host = self.spec.host
+        return await async_command_reply(
+            host, 80, f"[{host}]" if ":" in host else host, command, value
+        )

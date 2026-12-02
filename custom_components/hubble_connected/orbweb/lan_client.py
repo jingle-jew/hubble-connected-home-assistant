@@ -142,6 +142,14 @@ async def async_open_lan_rtsp_mapping(
             *(task for task in (control_task, mapping_task) if task is not None),
             return_exceptions=True,
         )
+        if (
+            established_mapping is None
+            and mapping_task is not None
+            and mapping_task.done()
+            and not mapping_task.cancelled()
+            and mapping_task.exception() is None
+        ):
+            established_mapping = mapping_task.result()
         if established_mapping is not None:
             await established_mapping.async_close()
         raise

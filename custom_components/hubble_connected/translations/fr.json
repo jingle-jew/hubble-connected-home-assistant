@@ -181,5 +181,21 @@
         "title": "Vidéo locale de la caméra 3667"
       }
     }
+  },
+  "services": {
+    "discover_capabilities": {
+      "name": "Découvrir les capacités",
+      "description": "Examine les lectures disponibles pour une caméra du compte. Le rapport est inclus dans les diagnostics.",
+      "fields": {
+        "device_id": {
+          "name": "Caméra",
+          "description": "Caméra du compte Hubble à examiner."
+        },
+        "transports": {
+          "name": "Transports",
+          "description": "Laisser vide pour examiner toutes les routes disponibles."
+        }
+      }
+    }
   }
 }

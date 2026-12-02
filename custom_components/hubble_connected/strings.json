@@ -181,5 +181,21 @@
         "title": "3667 camera local video"
       }
     }
+  },
+  "services": {
+    "discover_capabilities": {
+      "name": "Discover capabilities",
+      "description": "Check the readings available for an account camera. Download the report from integration diagnostics.",
+      "fields": {
+        "device_id": {
+          "name": "Camera",
+          "description": "Hubble account camera to examine."
+        },
+        "transports": {
+          "name": "Transports",
+          "description": "Omit to examine all available routes."
+        }
+      }
+    }
   }
 }

@@ -1,0 +1,17 @@
+discover_capabilities:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: hubble_connected
+    transports:
+      selector:
+        select:
+          multiple: true
+          options:
+            - cloud_inventory
+            - orbweb_lan_http
+            - lan_http
+            - cloud_jobs

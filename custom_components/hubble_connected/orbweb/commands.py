@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import suppress
-from urllib.parse import quote
 
 from ..const import NIGHT_VISION_OPTIONS, ORBWEB_3667_BITRATE_OPTIONS
-from ..local import HubbleLocalProtocolError, parse_int_value, parse_temperature
+from ..local import (
+    CommandReply,
+    HubbleLocalProtocolError,
+    async_command_reply,
+    parse_int_value,
+    parse_temperature,
+)
 from .pool import OrbwebLanMappingPool, OrbwebStablePort
 
 ORBWEB_COMMAND_REMOTE_PORT = 80
-MAX_HTTP_RESPONSE_SIZE = 64 * 1024
 DEFAULT_MAPPING_TIMEOUT = 35.0
 
 
@@ -150,68 +153,37 @@ class HubbleOrbwebCommandClient:
         timeout: float = 5.0,
         value: str | None = None,
     ) -> str:
-        path = f"/?action=command&command={quote(command, safe='')}"
-        if value is not None:
-            path += f"&value={quote(value, safe='')}"
-        request = (
-            f"GET {path} HTTP/1.1\r\n"
-            "Host: camera\r\n"
-            "Accept: text/plain\r\n"
-            "Connection: close\r\n\r\n"
-        ).encode("ascii")
         try:
             async with self._request_lock, asyncio.timeout(timeout):
                 stable_port = await self._async_get_stable_port()
-                reader, writer = await asyncio.open_connection(
-                    stable_port.host,
-                    stable_port.port,
+                reply = await async_command_reply(
+                    stable_port.host, stable_port.port, "camera", command, value
                 )
-                try:
-                    writer.write(request)
-                    await writer.drain()
-                    chunks: list[bytes] = []
-                    response_size = 0
-                    while True:
-                        try:
-                            chunk = await reader.read(16 * 1024)
-                        except ConnectionResetError:
-                            if chunks:
-                                break
-                            raise
-                        if not chunk:
-                            break
-                        response_size += len(chunk)
-                        if response_size > MAX_HTTP_RESPONSE_SIZE:
-                            raise HubbleOrbwebCommandProtocolError(
-                                "HTTP response exceeds the size limit"
-                            )
-                        chunks.append(chunk)
-                    raw_response = b"".join(chunks)
-                finally:
-                    writer.close()
-                    with suppress(OSError):
-                        await writer.wait_closed()
-        except HubbleOrbwebCommandProtocolError:
-            raise
+        except HubbleLocalProtocolError as err:
+            raise HubbleOrbwebCommandProtocolError("Invalid HTTP reply") from err
         except Exception as err:
             raise HubbleOrbwebCommandCannotConnect(type(err).__name__) from err
-
-        header, separator, body = raw_response.partition(b"\r\n\r\n")
-        if not separator:
-            raise HubbleOrbwebCommandProtocolError("Incomplete HTTP response")
-        status_line = header.split(b"\r\n", 1)[0]
-        try:
-            protocol, status, _reason = status_line.decode("ascii").split(" ", 2)
-        except (UnicodeDecodeError, ValueError) as err:
-            raise HubbleOrbwebCommandProtocolError("Invalid HTTP status line") from err
-        if not protocol.startswith("HTTP/") or status != "200":
-            raise HubbleOrbwebCommandProtocolError(f"Unexpected HTTP status {status}")
-        try:
-            return body.decode("utf-8").strip()
-        except UnicodeDecodeError as err:
+        if reply.status != 200:
             raise HubbleOrbwebCommandProtocolError(
-                "Command response is not UTF-8"
-            ) from err
+                f"Unexpected HTTP status {reply.status}"
+            )
+        return reply.body
+
+    async def async_read_reply(self, getter: str, reserve) -> CommandReply:
+        """Use a single command channel without the media reconnection policy."""
+
+        async def read(mapping):
+            reserve()
+            async with asyncio.timeout(5):
+                return await async_command_reply(
+                    mapping.host,
+                    mapping.local_port(ORBWEB_COMMAND_REMOTE_PORT),
+                    "camera",
+                    getter,
+                )
+
+        async with self._request_lock:
+            return await self._mappings.async_probe_command(self._key, read)
 
     async def _async_get_stable_port(self) -> OrbwebStablePort:
         stable_port = self._stable_port

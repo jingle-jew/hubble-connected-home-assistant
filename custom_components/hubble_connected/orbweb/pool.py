@@ -24,6 +24,10 @@ UpstreamConnector = Callable[
 _LOGGER = logging.getLogger(__name__)
 
 
+class OrbwebMediaBusy(Exception):
+    """A viewer has priority over an optional diagnostic request."""
+
+
 class OrbwebStablePort:
     """Keep one loopback port stable while Orbweb transports are replaced."""
 
@@ -37,6 +41,10 @@ class OrbwebStablePort:
         self.port = 0
         self.is_closed = False
         self.terminal_error: BaseException | None = None
+
+    @property
+    def in_use(self) -> bool:
+        return bool(self._client_tasks)
 
     async def async_start(self) -> None:
         """Bind the stable listener before returning its endpoint."""
@@ -159,6 +167,7 @@ class OrbwebLanMappingPool:
         self._mappings: dict[str, OrbwebPortMapping] = {}
         self._stable_ports: dict[tuple[str, int], OrbwebStablePort] = {}
         self._locks = {host: asyncio.Lock() for host in self._target_ids}
+        self._probe_tasks: dict[str, asyncio.Task] = {}
         self._stable_locks = {host: asyncio.Lock() for host in self._target_ids}
         self._closed = False
 
@@ -251,12 +260,37 @@ class OrbwebLanMappingPool:
             self._stable_ports[stable_key] = stable_port
             return stable_port
 
+    async def async_probe_command(self, host: str, read):
+        """Yield to viewers; never use the shared proxy's close-and-retry path."""
+        if host in self._probe_tasks or any(
+            port.in_use
+            for (key, remote), port in self._stable_ports.items()
+            if key == host and remote != 80
+        ):
+            raise OrbwebMediaBusy
+
+        async def run():
+            return await read(await self.async_get_mapping(host))
+
+        task = asyncio.create_task(run())
+        self._probe_tasks[host] = task
+        try:
+            return await task
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+            raise OrbwebMediaBusy from None
+        finally:
+            self._probe_tasks.pop(host, None)
+
     async def _async_connect_upstream(
         self,
         host: str,
         remote_port: int,
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         """Connect a stable client to a current transport, retrying once."""
+        if remote_port != 80 and (probe := self._probe_tasks.get(host)):
+            probe.cancel()
         for attempt in range(2):
             mapping = await self.async_get_mapping(host)
             try:

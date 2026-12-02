@@ -102,6 +102,7 @@ class OrbwebRendezvousClient:
                 f"https://{self._host}{CONNECTION_PATH}",
                 headers=REQUEST_HEADERS,
                 json=request.json(),
+                allow_redirects=False,
                 timeout=REQUEST_TIMEOUT,
             ) as response:
                 payload = await response.json(content_type=None)

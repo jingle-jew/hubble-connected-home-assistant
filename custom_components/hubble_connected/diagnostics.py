@@ -8,6 +8,8 @@ from homeassistant.core import HomeAssistant
 
 from . import HubbleConfigEntry
 from .discovery import normalize_mac
+from .probe_registry import safe_value
+from .probe_report import Schema
 
 
 async def async_get_config_entry_diagnostics(
@@ -42,19 +44,25 @@ async def async_get_config_entry_diagnostics(
                     ),
                     "available": data.available,
                     "temperature_c": data.temperature,
-                    "wifi_connection_state": data.wifi_connection_state,
+                    "wifi_connection_state": safe_value(
+                        "wifi_connection_state", data.wifi_connection_state
+                    ),
                     "wifi_strength_percent": data.wifi_strength,
                     "video_bitrate_kbit_s": data.video_bitrate,
                     "brightness": data.brightness,
                     "contrast": data.contrast,
                     "indicator_led": data.blink_led,
                     "ceiling_mount": data.flipup,
-                    "firmware_version": data.firmware_version,
-                    "default_version": data.default_version,
-                    "model_code": data.model_code,
-                    "soc_version": data.soc_version,
+                    "firmware_version": safe_value(
+                        "firmware_version", data.firmware_version
+                    ),
+                    "default_version": safe_value(
+                        "default_version", data.default_version
+                    ),
+                    "model_code": safe_value("model", data.model_code),
+                    "soc_version": safe_value("soc_version", data.soc_version),
                     "night_vision": data.night_vision,
-                    "resolution": data.resolution,
+                    "resolution": safe_value("resolution", data.resolution),
                     "speaker_volume": data.speaker_volume,
                     "has_error": data.error is not None,
                 }
@@ -67,6 +75,7 @@ async def async_get_config_entry_diagnostics(
     backend = "+".join(backends) if backends else "local_only"
     return {
         "backend": backend,
+        "capability_discovery": list(entry.runtime_data.probe.reports.values()),
         "manual_orbweb": (
             {
                 "configured": True,
@@ -95,7 +104,7 @@ async def async_get_config_entry_diagnostics(
             {
                 "camera_index": index,
                 "model_code": (
-                    data.camera.registration_id[2:6]
+                    safe_value("model", data.camera.registration_id[2:6])
                     if len(data.camera.registration_id) >= 6
                     else None
                 ),
@@ -113,7 +122,7 @@ async def async_get_config_entry_diagnostics(
         "orbweb_command_cameras": [
             {
                 "camera_index": index,
-                "model_code": data.camera.model_code,
+                "model_code": safe_value("model", data.camera.model_code),
                 "available": data.available,
                 "temperature_c": data.temperature,
                 "wifi_strength_percent": data.wifi_strength,
@@ -135,13 +144,21 @@ async def async_get_config_entry_diagnostics(
         "cloud_inventory": [
             {
                 "camera_index": index,
-                "device_model_id": camera.device_model_id,
-                "firmware_version": camera.firmware_version,
-                "status": camera.status,
+                "device_model_id": safe_value(
+                    "device_model_id", camera.device_model_id
+                ),
+                "firmware_version": safe_value(
+                    "firmware_version", camera.firmware_version
+                ),
+                "status": safe_value("status", camera.status),
                 "is_available": camera.is_available,
-                "network_strength": camera.network_strength,
-                "cloud_temperature_c": camera.cloud_temperature,
-                "setting_keys": sorted(camera.settings),
+                "network_strength": safe_value(
+                    "network_strength", camera.network_strength
+                ),
+                "cloud_temperature_c": safe_value(
+                    "temperature", camera.cloud_temperature
+                ),
+                "setting_keys": _setting_keys(camera.settings),
                 "has_snapshot": bool(camera.snapshot_url),
                 "has_mac": bool(normalize_mac(camera.mac_address or "")),
                 "arp_match": (
@@ -152,3 +169,8 @@ async def async_get_config_entry_diagnostics(
             for index, camera in enumerate(entry.runtime_data.cloud_cameras, start=1)
         ],
     }
+
+
+def _setting_keys(settings):
+    schema = Schema()
+    return [schema.key(key) for key in sorted(settings)[:64]]
