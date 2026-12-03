@@ -142,17 +142,38 @@ async def async_open_lan_rtsp_mapping(
             *(task for task in (control_task, mapping_task) if task is not None),
             return_exceptions=True,
         )
+        if (
+            established_mapping is None
+            and mapping_task.done()
+            and not mapping_task.cancelled()
+            and mapping_task.exception() is None
+        ):
+            established_mapping = mapping_task.result()
         if established_mapping is not None:
             await established_mapping.async_close()
         raise
     finally:
-        await listener.async_close()
-        if writer is not None:
-            writer.close()
-            try:
-                await writer.wait_closed()
-            except (BrokenPipeError, ConnectionError):
-                pass
+
+        async def close_setup_sockets() -> None:
+            if writer is not None:
+                writer.close()
+            await listener.async_close()
+            if writer is not None:
+                try:
+                    await writer.wait_closed()
+                except ConnectionError:
+                    pass
+
+        cleanup = asyncio.create_task(close_setup_sockets())
+        try:
+            await asyncio.shield(cleanup)
+        except asyncio.CancelledError:
+            # The caller never receives a mapping if cancellation arrives
+            # while its setup sockets are closing.
+            if established_mapping is not None:
+                await established_mapping.async_close()
+            await cleanup
+            raise
 
 
 async def _async_open_control_connection(

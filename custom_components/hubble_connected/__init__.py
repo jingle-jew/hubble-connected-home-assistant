@@ -18,6 +18,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .cloud import (
+    DEFAULT_CLOUD_PROFILE,
     HubbleCloudCamera,
     HubbleCloudClient,
     HubbleCloudError,
@@ -61,6 +62,7 @@ from .local import (
 )
 from .manual_orbweb import ManualOrbwebCamera, build_manual_orbweb_camera
 from .orbweb import OrbwebLanMappingPool
+from .readings_7101 import Hubble7101ReadCoordinator, is_confirmed_7101
 from .restream import HubbleRestreamError, HubbleRtspRestreamManager
 from .rtsp import HubbleRtspEndpoint, async_probe_rtsp_candidates
 from .stream_bindings import (
@@ -84,6 +86,7 @@ class HubbleRuntimeData:
     local_coordinator: HubbleLocalCoordinator | None
     cloud_coordinator: HubbleCloudCoordinator | None
     orbweb_command_coordinator: HubbleOrbwebCommandCoordinator | None
+    readings_7101: Hubble7101ReadCoordinator | None
     cloud_cameras: tuple[HubbleCloudCamera, ...]
     cloud_command_cameras: tuple[HubbleCloudCamera, ...]
     orbweb_command_cameras: tuple[HubbleCloudCamera, ...]
@@ -216,12 +219,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             diagnostic_path = Path(hass.config.path("hubble_cloud_structure.json"))
             diagnostic_payload = [
                 {
-                    "name": camera.name,
                     "device_model_id": camera.device_model_id,
-                    "root_keys": list(camera.structure_root_keys),
-                    "orbweb_keys": list(camera.structure_orbweb_keys),
-                    "device_status_keys": list(camera.structure_device_status_keys),
-                    "device_keys": list(camera.structure_device_keys),
+                    "root_key_count": len(camera.structure_root_keys),
+                    "orbweb_key_count": len(camera.structure_orbweb_keys),
+                    "device_status_key_count": len(camera.structure_device_status_keys),
+                    "device_key_count": len(camera.structure_device_keys),
                     "has_mac": bool(camera.mac_address),
                     "has_orbweb": camera.has_orbweb_credentials,
                 }
@@ -238,6 +240,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             "because account credentials are not configured"
         )
 
+    cameras_7101 = (
+        tuple(camera for camera in cloud_cameras if is_confirmed_7101(camera))
+        if cloud_session is not None and cloud_session.profile == DEFAULT_CLOUD_PROFILE
+        else ()
+    )
+    camera_ids_7101 = {camera.registration_id for camera in cameras_7101}
+    command_camera_candidates = tuple(
+        camera
+        for camera in command_camera_candidates
+        if camera.registration_id not in camera_ids_7101
+    )
     if manual_orbweb_camera is None:
         local_camera_specs = await async_discover_cloud_cameras(
             hass,
@@ -253,6 +266,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
     else:
         local_camera_specs = ()
         local_entity_specs = ()
+    # Exclude these cameras from legacy direct HTTP polling while preserving
+    # their existing video bindings and entity registry entries for rollback.
+    local_entity_specs = tuple(
+        spec
+        for spec in local_entity_specs
+        if spec.cloud_registration_id not in camera_ids_7101
+    )
     coordinator = None
     if local_entity_specs:
         coordinator = HubbleLocalCoordinator(hass, local_entity_specs)
@@ -352,6 +372,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             cloud_command_cameras,
         )
         await cloud_coordinator.async_config_entry_first_refresh()
+    readings_7101 = None
+    if cameras_7101 and cloud_client is not None and cloud_session is not None:
+        readings_7101 = Hubble7101ReadCoordinator(
+            hass,
+            entry,
+            cloud_client,
+            cloud_session,
+            cameras_7101,
+            cloud_cameras,
+            orbweb_streams,
+            orbweb_mappings,
+        )
     model_by_target = {
         camera.orbweb_sid: camera.model_code
         for camera in cloud_cameras
@@ -370,6 +402,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
         local_coordinator=coordinator,
         cloud_coordinator=cloud_coordinator,
         orbweb_command_coordinator=orbweb_command_coordinator,
+        readings_7101=readings_7101,
         cloud_cameras=cloud_cameras,
         cloud_command_cameras=cloud_command_cameras,
         orbweb_command_cameras=orbweb_command_cameras,
@@ -384,7 +417,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
     removed_entities = _remove_suppressed_local_entities(
         hass,
         entry,
-        local_camera_specs,
+        tuple(
+            spec
+            for spec in local_camera_specs
+            if spec.cloud_registration_id not in camera_ids_7101
+        ),
         local_entity_specs,
     )
     removed_entities += _remove_unsafe_image_entities(
@@ -413,6 +450,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> b
     """Unload a Hubble Connected config entry."""
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
+        if entry.runtime_data.readings_7101 is not None:
+            await entry.runtime_data.readings_7101.async_shutdown()
         if entry.runtime_data.rtsp_restream is not None:
             try:
                 await entry.runtime_data.rtsp_restream.async_close()

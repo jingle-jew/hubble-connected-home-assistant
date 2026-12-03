@@ -2070,6 +2070,46 @@ class OrbwebLanClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(listener.closed)
         self.assertTrue(writer.closed)
 
+    async def test_cancel_during_control_closes_an_already_accepted_mapping(
+        self,
+    ) -> None:
+        mapping = _AuthenticatedFakeMapping()
+        listener = _FakeLanTunnelListener(mapping)
+        writer = _SocketWriter(43000)
+        control_started = asyncio.Event()
+
+        async def open_listener(_servers, **_kwargs):
+            return listener
+
+        async def connect_control(_host, _port):
+            return asyncio.StreamReader(), writer
+
+        async def run_control(*_args, **_kwargs):
+            control_started.set()
+            await asyncio.Future()
+
+        task = asyncio.create_task(
+            lan_client.async_open_lan_rtsp_mapping(
+                rendezvous.RendezvousServers(
+                    "tat.example.invalid", "relay.example.invalid"
+                ),
+                target_id=self._TARGET,
+                identity=identity.OrbwebClientIdentity(self._TOKEN, _counter=6),
+                local_addresses=("192.0.2.10",),
+                connection_factory=connect_control,
+                direct_listener_opener=open_listener,
+                control_exchange=run_control,
+            )
+        )
+        async with asyncio.timeout(2):
+            await control_started.wait()
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(mapping.closed)
+        self.assertTrue(listener.closed)
+        self.assertTrue(writer.closed)
+
     async def test_authenticates_mapped_port_before_returning(self) -> None:
         mapping = _AuthenticatedFakeMapping()
         listener = _FakeLanTunnelListener(mapping)

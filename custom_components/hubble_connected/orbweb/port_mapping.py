@@ -194,7 +194,13 @@ class OrbwebPortMapping:
                     stream.request_id,
                 ).packet()
             )
-            while data := await stream.reader.read(DEFAULT_STREAM_CHUNK_SIZE):
+            while True:
+                try:
+                    data = await stream.reader.read(DEFAULT_STREAM_CHUNK_SIZE)
+                except ConnectionError:
+                    break
+                if not data:
+                    break
                 header = self._header(stream, stream.send_sequence)
                 stream.send_sequence += 1
                 await self._async_send_packet(
@@ -268,8 +274,13 @@ class OrbwebPortMapping:
             if header.operation != stream.receive_sequence:
                 raise OrbwebProtocolError("Tunnel data sequence is not contiguous")
             stream.receive_sequence += 1
-            stream.writer.write(frame.payload)
-            await stream.writer.drain()
+            if not stream.writer.is_closing():
+                try:
+                    stream.writer.write(frame.payload)
+                    await stream.writer.drain()
+                except ConnectionError:
+                    # The local consumer left. Retire only its logical channel.
+                    stream.writer.close()
             return
 
         if frame.payload:

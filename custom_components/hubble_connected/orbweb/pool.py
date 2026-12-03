@@ -24,6 +24,10 @@ UpstreamConnector = Callable[
 _LOGGER = logging.getLogger(__name__)
 
 
+class OrbwebMediaBusy(Exception):
+    """Live video takes priority over optional HTTP reads."""
+
+
 class OrbwebStablePort:
     """Keep one loopback port stable while Orbweb transports are replaced."""
 
@@ -37,6 +41,11 @@ class OrbwebStablePort:
         self.port = 0
         self.is_closed = False
         self.terminal_error: BaseException | None = None
+
+    @property
+    def in_use(self) -> bool:
+        """Return whether a media consumer is connecting or attached."""
+        return bool(self._client_tasks)
 
     async def async_start(self) -> None:
         """Bind the stable listener before returning its endpoint."""
@@ -160,6 +169,7 @@ class OrbwebLanMappingPool:
         self._stable_ports: dict[tuple[str, int], OrbwebStablePort] = {}
         self._locks = {host: asyncio.Lock() for host in self._target_ids}
         self._stable_locks = {host: asyncio.Lock() for host in self._target_ids}
+        self._idle_commands: dict[str, asyncio.Task] = {}
         self._closed = False
 
     def __repr__(self) -> str:
@@ -237,6 +247,8 @@ class OrbwebLanMappingPool:
         except KeyError as err:
             raise KeyError("Camera has no Orbweb stream identity") from err
 
+        if remote_port != 80:
+            self._cancel_idle_command(host)
         async with lock:
             if self._closed:
                 raise RuntimeError("Orbweb mapping pool is closed")
@@ -251,12 +263,52 @@ class OrbwebLanMappingPool:
             self._stable_ports[stable_key] = stable_port
             return stable_port
 
+    def _cancel_idle_command(self, host: str) -> None:
+        command = self._idle_commands.get(host)
+        if command is not None and not command.cancelling():
+            command.cancel()
+
+    async def async_with_idle_command[T](
+        self, host: str, read: Callable[[OrbwebPortMapping], Awaitable[T]]
+    ) -> T:
+        """Use one command channel; leave transport retries to the media path."""
+        if not self._auth_passwords.get(host):
+            raise ValueError("Orbweb command mapping requires authentication")
+        if host in self._idle_commands or any(
+            port.in_use
+            for (key, remote_port), port in self._stable_ports.items()
+            if key == host and remote_port != 80
+        ):
+            raise OrbwebMediaBusy
+
+        async def run() -> T:
+            return await read(await self.async_get_mapping(host))
+
+        task = asyncio.create_task(run())
+        self._idle_commands[host] = task
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            caller = asyncio.current_task()
+            if caller is not None and caller.cancelling():
+                if not task.cancelling():
+                    task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+                raise
+            if self._closed:
+                raise
+            raise OrbwebMediaBusy from None
+        finally:
+            self._idle_commands.pop(host)
+
     async def _async_connect_upstream(
         self,
         host: str,
         remote_port: int,
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         """Connect a stable client to a current transport, retrying once."""
+        if remote_port != 80:
+            self._cancel_idle_command(host)
         for attempt in range(2):
             mapping = await self.async_get_mapping(host)
             try:
@@ -275,6 +327,11 @@ class OrbwebLanMappingPool:
         if self._closed:
             return
         self._closed = True
+        commands = tuple(self._idle_commands.values())
+        for command in commands:
+            if not command.cancelling():
+                command.cancel()
+        await asyncio.gather(*commands, return_exceptions=True)
         stable_ports = tuple(self._stable_ports.values())
         mappings = tuple(self._mappings.values())
         self._stable_ports.clear()

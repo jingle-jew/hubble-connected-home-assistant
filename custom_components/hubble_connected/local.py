@@ -150,8 +150,13 @@ def parse_command_value(command: str, response: str) -> str:
     return value.strip()
 
 
-def parse_int_value(command: str, response: str, minimum: int, maximum: int) -> int:
-    """Parse and range-check an integer getter response."""
+def parse_int_value(
+    command: str,
+    response: str,
+    minimum: int | None = None,
+    maximum: int | None = None,
+) -> int:
+    """Parse an integer getter response and validate any known bounds."""
     value = parse_command_value(command, response)
     try:
         parsed = int(value)
@@ -159,7 +164,9 @@ def parse_int_value(command: str, response: str, minimum: int, maximum: int) -> 
         raise HubbleLocalProtocolError(
             f"Unexpected integer for {command}: {value!r}"
         ) from err
-    if not minimum <= parsed <= maximum:
+    if (minimum is not None and parsed < minimum) or (
+        maximum is not None and parsed > maximum
+    ):
         raise HubbleLocalProtocolError(f"Out-of-range value for {command}: {parsed}")
     return parsed
 

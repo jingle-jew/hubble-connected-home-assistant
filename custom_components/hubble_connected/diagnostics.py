@@ -18,6 +18,7 @@ async def async_get_config_entry_diagnostics(
     orbweb_mappings = entry.runtime_data.orbweb_mappings
     coordinator = entry.runtime_data.local_coordinator
     cloud_coordinator = entry.runtime_data.cloud_coordinator
+    readings_7101 = entry.runtime_data.readings_7101
     orbweb_command_coordinator = entry.runtime_data.orbweb_command_coordinator
     cloud_macs = {
         normalize_mac(camera.mac_address)
@@ -82,14 +83,20 @@ async def async_get_config_entry_diagnostics(
         "orbweb_lan_camera_count": (
             len(orbweb_mappings.hosts) if orbweb_mappings is not None else 0
         ),
+        "experimental_7101_readings": (
+            readings_7101.diagnostics() if readings_7101 is not None else []
+        ),
         "verified_controls": {
+            # These mappings describe existing command controls only.
             "ceiling_mount": {"off": 0, "on": 1},
             "indicator_led": {"off": 0, "on": 1},
             "night_vision": {"auto": 0, "on": 1, "off": 2},
             "video_bitrate_kbit_s": [100, 200, 300, 400, 600, 800, 1000],
             "brightness": {"minimum": 1, "maximum": 8, "step": 1},
             "contrast": {"minimum": 1, "maximum": 8, "step": 1},
-        },
+        }
+        if coordinator is not None or orbweb_command_coordinator is not None
+        else {},
         "local_cameras": local_cameras,
         "cloud_command_cameras": [
             {
@@ -141,7 +148,7 @@ async def async_get_config_entry_diagnostics(
                 "is_available": camera.is_available,
                 "network_strength": camera.network_strength,
                 "cloud_temperature_c": camera.cloud_temperature,
-                "setting_keys": sorted(camera.settings),
+                "setting_count": len(camera.settings),
                 "has_snapshot": bool(camera.snapshot_url),
                 "has_mac": bool(normalize_mac(camera.mac_address or "")),
                 "arp_match": (

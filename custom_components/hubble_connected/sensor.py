@@ -5,20 +5,61 @@ from __future__ import annotations
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
+    SensorEntityDescription,
     SensorStateClass,
 )
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTemperature
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import HubbleConfigEntry
+from .const import DOMAIN
 from .coordinator import (
     HubbleCloudCoordinator,
     HubbleLocalCoordinator,
     HubbleOrbwebCommandCoordinator,
 )
 from .entity import HubbleLocalEntity, cloud_camera_device_info
+from .readings_7101 import Hubble7101ReadCoordinator, ReadingKey
+
+_READINGS_7101 = {
+    description.key: description
+    for description in (
+        SensorEntityDescription(
+            key="temperature",
+            translation_key="temperature",
+            device_class=SensorDeviceClass.TEMPERATURE,
+            native_unit_of_measurement=UnitOfTemperature.CELSIUS,
+            state_class=SensorStateClass.MEASUREMENT,
+            suggested_display_precision=1,
+        ),
+        SensorEntityDescription(
+            key="video_bitrate",
+            translation_key="reported_video_bitrate",
+            native_unit_of_measurement="kbit/s",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            icon="mdi:speedometer",
+        ),
+        SensorEntityDescription(
+            key="brightness",
+            translation_key="brightness",
+            entity_category=EntityCategory.DIAGNOSTIC,
+            icon="mdi:brightness-6",
+        ),
+        SensorEntityDescription(
+            key="night_vision_code",
+            translation_key="night_vision_code",
+            entity_category=EntityCategory.DIAGNOSTIC,
+        ),
+        SensorEntityDescription(
+            key="image_flip_code",
+            translation_key="image_flip_code",
+            entity_category=EntityCategory.DIAGNOSTIC,
+        ),
+    )
+}
 
 
 async def async_setup_entry(
@@ -94,7 +135,62 @@ async def async_setup_entry(
                     ),
                 )
             )
+    if (readings_7101 := entry.runtime_data.readings_7101) is not None:
+        registry = er.async_get(hass)
+        specs_by_id = {
+            spec.cloud_registration_id: spec
+            for spec in entry.runtime_data.local_camera_specs
+        }
+        for key in readings_7101.sources:
+            registration_id, field = key
+            device = cloud_camera_device_info(readings_7101.cameras[registration_id])
+            unique_id = f"cloud:{registration_id}:{field}"
+            if (spec := specs_by_id.get(registration_id)) is not None:
+                device["identifiers"].add((DOMAIN, f"camera:{spec.host}"))
+                device["name"] = spec.name
+                # Keep a legacy sensor's ID if it was already registered locally.
+                local_unique_id = f"{spec.host}:{field}"
+                local_entity_id = registry.async_get_entity_id(
+                    "sensor", DOMAIN, local_unique_id
+                )
+                if (
+                    local_entity_id is not None
+                    and registry.async_get(local_entity_id).config_entry_id
+                    == entry.entry_id
+                    and registry.async_get_entity_id("sensor", DOMAIN, unique_id)
+                    is None
+                ):
+                    unique_id = local_unique_id
+            entities.append(Hubble7101Sensor(readings_7101, key, unique_id, device))
     async_add_entities(entities)
+
+
+class Hubble7101Sensor(CoordinatorEntity[Hubble7101ReadCoordinator], SensorEntity):
+    """Expose one independent reading without interpreting camera setting codes."""
+
+    _attr_has_entity_name = True
+
+    def __init__(
+        self,
+        coordinator: Hubble7101ReadCoordinator,
+        key: ReadingKey,
+        unique_id: str,
+        device: DeviceInfo,
+    ) -> None:
+        super().__init__(coordinator)
+        self._key = key
+        self.entity_description = _READINGS_7101[key[1]]
+        self._attr_unique_id = unique_id
+        self._attr_device_info = device
+        self._attr_extra_state_attributes = {"source": coordinator.sources[key]}
+
+    @property
+    def available(self) -> bool:
+        return self._key in self.coordinator.data
+
+    @property
+    def native_value(self) -> float | int | None:
+        return self.coordinator.data.get(self._key)
 
 
 type HubbleCommandCoordinator = HubbleCloudCoordinator | HubbleOrbwebCommandCoordinator

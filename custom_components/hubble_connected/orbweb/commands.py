@@ -10,6 +10,7 @@ from urllib.parse import quote
 from ..const import NIGHT_VISION_OPTIONS, ORBWEB_3667_BITRATE_OPTIONS
 from ..local import HubbleLocalProtocolError, parse_int_value, parse_temperature
 from .pool import OrbwebLanMappingPool, OrbwebStablePort
+from .port_mapping import OrbwebPortMapping
 
 ORBWEB_COMMAND_REMOTE_PORT = 80
 MAX_HTTP_RESPONSE_SIZE = 64 * 1024
@@ -150,6 +151,34 @@ class HubbleOrbwebCommandClient:
         timeout: float = 5.0,
         value: str | None = None,
     ) -> str:
+        try:
+            async with self._request_lock, asyncio.timeout(timeout):
+                stable_port = await self._async_get_stable_port()
+                return await self._async_http_command(
+                    stable_port.host, stable_port.port, command, value
+                )
+        except HubbleOrbwebCommandProtocolError:
+            raise
+        except Exception as err:
+            raise HubbleOrbwebCommandCannotConnect(type(err).__name__) from err
+
+    async def async_read_idle_integer(self, getter: str) -> int:
+        """Read one raw code on an authenticated mapping when media is idle."""
+
+        async def read(mapping: OrbwebPortMapping) -> int:
+            async with asyncio.timeout(5):
+                body = await self._async_http_command(
+                    mapping.host, mapping.local_port(ORBWEB_COMMAND_REMOTE_PORT), getter
+                )
+            return parse_int_value(getter, body)
+
+        async with self._request_lock:
+            return await self._mappings.async_with_idle_command(self._key, read)
+
+    @staticmethod
+    async def _async_http_command(
+        host: str, port: int, command: str, value: str | None = None
+    ) -> str:
         path = f"/?action=command&command={quote(command, safe='')}"
         if value is not None:
             path += f"&value={quote(value, safe='')}"
@@ -159,42 +188,35 @@ class HubbleOrbwebCommandClient:
             "Accept: text/plain\r\n"
             "Connection: close\r\n\r\n"
         ).encode("ascii")
+        reader, writer = await asyncio.open_connection(
+            host,
+            port,
+        )
         try:
-            async with self._request_lock, asyncio.timeout(timeout):
-                stable_port = await self._async_get_stable_port()
-                reader, writer = await asyncio.open_connection(
-                    stable_port.host,
-                    stable_port.port,
-                )
+            writer.write(request)
+            await writer.drain()
+            chunks: list[bytes] = []
+            response_size = 0
+            while True:
                 try:
-                    writer.write(request)
-                    await writer.drain()
-                    chunks: list[bytes] = []
-                    response_size = 0
-                    while True:
-                        try:
-                            chunk = await reader.read(16 * 1024)
-                        except ConnectionResetError:
-                            if chunks:
-                                break
-                            raise
-                        if not chunk:
-                            break
-                        response_size += len(chunk)
-                        if response_size > MAX_HTTP_RESPONSE_SIZE:
-                            raise HubbleOrbwebCommandProtocolError(
-                                "HTTP response exceeds the size limit"
-                            )
-                        chunks.append(chunk)
-                    raw_response = b"".join(chunks)
-                finally:
-                    writer.close()
-                    with suppress(OSError):
-                        await writer.wait_closed()
-        except HubbleOrbwebCommandProtocolError:
-            raise
-        except Exception as err:
-            raise HubbleOrbwebCommandCannotConnect(type(err).__name__) from err
+                    chunk = await reader.read(16 * 1024)
+                except ConnectionResetError:
+                    if chunks:
+                        break
+                    raise
+                if not chunk:
+                    break
+                response_size += len(chunk)
+                if response_size > MAX_HTTP_RESPONSE_SIZE:
+                    raise HubbleOrbwebCommandProtocolError(
+                        "HTTP response exceeds the size limit"
+                    )
+                chunks.append(chunk)
+            raw_response = b"".join(chunks)
+        finally:
+            writer.close()
+            with suppress(OSError):
+                await writer.wait_closed()
 
         header, separator, body = raw_response.partition(b"\r\n\r\n")
         if not separator:

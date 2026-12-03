@@ -109,6 +109,15 @@
       "contrast": {
         "name": "Current image contrast"
       },
+      "image_flip_code": {
+        "name": "Image flip code"
+      },
+      "night_vision_code": {
+        "name": "Night vision code"
+      },
+      "reported_video_bitrate": {
+        "name": "Reported video bitrate"
+      },
       "temperature": {
         "name": "Temperature"
       },
