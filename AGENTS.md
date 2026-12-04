@@ -114,55 +114,31 @@ python -m unittest discover -s tests -v
   open them. Don't contact a tester or request credentials on the maintainer's
   behalf without approval.
 
-## 7. Worked example: test a 7101 and propose a PR (issue #6)
+## 7. Case study: from hardware evidence to a PR (issue #6)
 
 [Issue #6](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6)
-follows a HubbleClub 7101 on firmware `03.60.32`. The contributor owns the
-camera. Their AI assistant can help interpret results and prepare code without
-having access to the camera, the account, or the Home Assistant instance.
+covers a HubbleClub 7101 on firmware `03.60.32`. The
+[probe report](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7387386852)
+records two cloud readings (temperature and video bitrate) and three Orbweb LAN
+readings (brightness, night vision, and image inversion). Those observations
+led to a [pinned read-only test build](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7393015281).
+The probe report verifies the readings on that unit; it does not verify entity
+behavior in the follow-up build or any write command.
 
-1. **Use the official issue instructions.** Read the
-   [original probe report](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7387386852)
-   and the
-   [follow-up test build instructions](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7393015281).
-   Check the exact build SHA. The contributor reviews the change, backs up the
-   integration, and installs the pinned build themselves. Keep the existing
-   entry; use the documented rollback if anything stops working.
-2. **Collect evidence from the integration, not by scanning the camera.**
-   Compare the temperature to the parent monitor at roughly the same time.
-   Record the cloud-reported bitrate and the three Orbweb readings (brightness,
-   night vision, and image inversion) when available. Close the live view for
-   Orbweb readings and reopen it afterward to check the stream. Record what
-   worked, what did not, and whether video remained stable. Do not change
-   settings as part of this test. Give the AI a small, redacted excerpt and the
-   relevant values, not a full unreviewed diagnostic export.
-3. **Propose a patch only for a gap the evidence supports.** Check `main` and
-   the posted test branch so you don't duplicate an existing fix. For example,
-   if a tested getter returns a valid zero and the integration drops it, first
-   reproduce that behavior with a synthetic fixture. If reproducible, patch
-   only the relevant parsing or entity code and run the applicable tests. If
-   everything works, a short issue report is more useful than a redundant PR.
-4. **Use a fork and review the diff.** Prepare the patch on a topic branch of
-   your fork against the maintainer's intended base. If the code being fixed
-   only exists in the test branch, ask where the maintainer wants the patch
-   before opening a PR. Keep the PR in draft until you review the proposed
-   changes, test results and redacted evidence. Use `Refs #6` for a partial
-   fix; don't close the issue unless the full scope is resolved.
+The workflow separates three kinds of work:
 
-Copyable prompt for the contributor:
-
-```text
-I own the HubbleClub 7101 described in issue #6. Read this repository's
-AGENTS.md and the maintainer's test instructions. Help me validate the pinned
-read-only build. I will run the checks on my camera and give you the exact
-SHA, firmware, HA version and a redacted result. Do not connect to my account
-or device, run additional probes, or change settings.
-
-Separate what I observed on the camera from what the code and synthetic tests
-show. Check main and the test branch for an existing fix. If there is a
-reproducible gap, prepare the smallest patch and a synthetic regression test
-on a topic branch in my fork. Report what ran and what remains unverified.
-Draft a PR description referencing #6, but don't push, open a PR, or post on
-GitHub until I approve. If there is no patch to make, draft a short issue
-report instead.
-```
+- **Hardware validation:** The device owner runs the documented checks and
+  keeps control of the camera and Home Assistant instance. Useful evidence
+  includes the build SHA, firmware, HA version, a temperature comparison with
+  the parent monitor, the reported values, and whether live video still works.
+  The AI receives only redacted observations, with no account or device access.
+- **Reproduction and patch:** The AI checks both `main` and the pinned branch
+  for an existing fix. As an illustrative failure, if a valid zero were shown
+  as unavailable, a synthetic fixture could reproduce the bug before a
+  targeted parser or entity change. The zero-value case is hypothetical, not
+  a finding from the hardware report.
+- **Review and submission:** A verified code gap can produce a topic branch
+  in a fork and a proposed PR against the maintainer's intended base. The PR
+  reports the checks run and links to #6 without closing it for a partial fix.
+  Posting requires contributor approval. If no code gap is found, a short
+  hardware report in the issue is sufficient.
