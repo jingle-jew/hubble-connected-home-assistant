@@ -114,6 +114,55 @@ python -m unittest discover -s tests -v
   open them. Don't contact a tester or request credentials on the maintainer's
   behalf without approval.
 
-Example request: “Inspect issue #N, identify the affected model and transport,
-implement the smallest fix on a topic branch, add synthetic regression tests,
-and report what still needs hardware validation. Don't publish a release.”
+## 7. Worked example: test a 7101 and propose a PR (issue #6)
+
+[Issue #6](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6)
+follows a HubbleClub 7101 on firmware `03.60.32`. The contributor owns the
+camera. Their AI assistant can help interpret results and prepare code without
+having access to the camera, the account, or the Home Assistant instance.
+
+1. **Use the official issue instructions.** Read the
+   [original probe report](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7387386852)
+   and the
+   [follow-up test build instructions](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6#issuecomment-7393015281).
+   Check the exact build SHA. The contributor reviews the change, backs up the
+   integration, and installs the pinned build themselves. Keep the existing
+   entry; use the documented rollback if anything stops working.
+2. **Collect evidence from the integration, not by scanning the camera.**
+   Compare the temperature to the parent monitor at roughly the same time.
+   Record the cloud-reported bitrate and the three Orbweb readings (brightness,
+   night vision, and image inversion) when available. Close the live view for
+   Orbweb readings and reopen it afterward to check the stream. Record what
+   worked, what did not, and whether video remained stable. Do not change
+   settings as part of this test. Give the AI a small, redacted excerpt and the
+   relevant values, not a full unreviewed diagnostic export.
+3. **Propose a patch only for a gap the evidence supports.** Check `main` and
+   the posted test branch so you don't duplicate an existing fix. For example,
+   if a tested getter returns a valid zero and the integration drops it, first
+   reproduce that behavior with a synthetic fixture. If reproducible, patch
+   only the relevant parsing or entity code and run the applicable tests. If
+   everything works, a short issue report is more useful than a redundant PR.
+4. **Use a fork and review the diff.** Prepare the patch on a topic branch of
+   your fork against the maintainer's intended base. If the code being fixed
+   only exists in the test branch, ask where the maintainer wants the patch
+   before opening a PR. Keep the PR in draft until you review the proposed
+   changes, test results and redacted evidence. Use `Refs #6` for a partial
+   fix; don't close the issue unless the full scope is resolved.
+
+Copyable prompt for the contributor:
+
+```text
+I own the HubbleClub 7101 described in issue #6. Read this repository's
+AGENTS.md and the maintainer's test instructions. Help me validate the pinned
+read-only build. I will run the checks on my camera and give you the exact
+SHA, firmware, HA version and a redacted result. Do not connect to my account
+or device, run additional probes, or change settings.
+
+Separate what I observed on the camera from what the code and synthetic tests
+show. Check main and the test branch for an existing fix. If there is a
+reproducible gap, prepare the smallest patch and a synthetic regression test
+on a topic branch in my fork. Report what ran and what remains unverified.
+Draft a PR description referencing #6, but don't push, open a PR, or post on
+GitHub until I approve. If there is no patch to make, draft a short issue
+report instead.
+```
