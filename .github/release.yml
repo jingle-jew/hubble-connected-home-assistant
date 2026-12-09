@@ -1,0 +1,32 @@
+# Categorize GitHub's automatically generated PR-based release notes.
+# The final release body follows .github/release-notes-template.md.
+changelog:
+  categories:
+    - title: Breaking changes
+      labels:
+        - breaking-change
+        - breaking
+    - title: What's new
+      labels:
+        - feature
+        - enhancement
+    - title: Improvements
+      labels:
+        - improvement
+        - performance
+        - reliability
+        - refactor
+    - title: Bug fixes
+      labels:
+        - bug
+        - fix
+        - regression
+    - title: Documentation
+      labels:
+        - documentation
+    - title: Dependencies
+      labels:
+        - dependencies
+    - title: Other changes
+      labels:
+        - "*"
