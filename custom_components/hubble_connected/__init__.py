@@ -9,11 +9,12 @@ from urllib.parse import urljoin
 from go2rtc_client import Go2RtcRestClient
 from homeassistant.components.go2rtc import _DATA_GO2RTC
 from homeassistant.components.go2rtc.const import HA_MANAGED_URL
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 
 from .cloud import (
     HubbleCloudCamera,
@@ -54,11 +55,20 @@ from .discovery import (
     select_image_level_entity_specs,
     select_local_entity_specs,
 )
+from .identity import Observation, Resolution, observations_for_cameras, resolve
 from .local import (
     HubbleLocalCameraSpec,
     parse_local_camera_specs,
 )
 from .manual_orbweb import ManualOrbwebCamera, build_manual_orbweb_camera
+from .migration import (
+    MigrationPlan,
+    apply_approved_migration,
+    can_remove_residual_device,
+    plan_migration,
+    registry_anchors,
+    snapshot_registry,
+)
 from .orbweb import OrbwebLanMappingPool
 from .restream import HubbleRestreamError, HubbleRtspRestreamManager
 from .rtsp import HubbleRtspEndpoint, async_probe_rtsp_candidates
@@ -100,7 +110,13 @@ class HubbleRuntimeData:
     manual_orbweb_camera: ManualOrbwebCamera | None
     camera_aliases: dict[str, str]
     camera_routes: dict[str, dict[str, object]]
+    registry_aliases: dict[str, str]
     capabilities: CapabilityObservations
+    identity: Resolution
+    identity_store: Store
+    identity_storage: dict
+    identity_migration: MigrationPlan
+    identity_review: dict[str, int]
 
 
 type HubbleConfigEntry = ConfigEntry[HubbleRuntimeData]
@@ -108,26 +124,6 @@ type HubbleConfigEntry = ConfigEntry[HubbleRuntimeData]
 _LEGACY_BRIDGE_KEYS = frozenset(
     {"host", "port", "path", "username", "password", "stream_camera_host"}
 )
-_LOCAL_ENTITY_SUFFIXES = frozenset(
-    {
-        "ceiling_mount",
-        "brightness",
-        "brightness_setting",
-        "connectivity",
-        "contrast",
-        "contrast_setting",
-        "indicator_led",
-        "night_vision",
-        "temperature",
-        "video_bitrate",
-        "video_bitrate_setting",
-        "wifi_strength",
-    }
-)
-_LOCAL_IMAGE_ENTITY_SUFFIXES = frozenset(
-    {"brightness", "brightness_setting", "contrast", "contrast_setting"}
-)
-_ORBWEB_3667_UNSUPPORTED_ENTITY_SUFFIXES = frozenset({"contrast", "contrast_setting"})
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
@@ -235,7 +231,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             ),
         )
         local_entity_specs = select_local_entity_specs(
-            local_camera_specs, command_camera_candidates
+            local_camera_specs, command_camera_candidates, cloud_cameras
         )
     else:
         local_camera_specs = ()
@@ -284,11 +280,103 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
         )
         for spec in local_camera_specs
     }
+    identity_store = Store(
+        hass, 1, f"{DOMAIN}.{entry.entry_id}.identities", private=True
+    )
+    identity_storage = await identity_store.async_load() or {}
+    saved = identity_storage.get("aliases", {})
+    observations = list(
+        observations_for_cameras(
+            cloud_cameras,
+            local_camera_specs,
+            local_macs,
+            {host: data.udid for host, data in coordinator_data.items()},
+            saved,
+        )
+    )
+    if manual_orbweb_camera is not None:
+        key = manual_orbweb_camera.key
+        observations.append(Observation(key, frozenset({key})))
+    rows, devices = snapshot_registry(hass, entry)
+    identity = resolve(observations, saved, registry_anchors(rows, devices))
+    migration = plan_migration(identity, rows, devices)
+    approved = identity_storage.get("approved_migration")
+    if approved:
+        if apply_approved_migration(hass, entry, migration, approved):
+            identity.retained_ids.clear()
+            identity.blocked_entity_ids.clear()
+            rows, devices = snapshot_registry(hass, entry)
+            migration = plan_migration(identity, rows, devices)
+        else:
+            _LOGGER.warning(
+                "Approved Hubble identity migration no longer matches the registry"
+            )
+        # Approval applies to one exact preview and one setup attempt only.
+        identity_storage.pop("approved_migration", None)
+    if identity.aliases != saved or approved:
+        identity_storage["aliases"] = identity.aliases
+        await identity_store.async_save(identity_storage)
+
+    # Keep transport keys private and distinct from persistent registry prefixes.
+    aliases_by_prefix = {}
+    used_aliases = set()
+    for route, alias in tuple(camera_aliases.items()):
+        prefix = identity.prefix(route)
+        if route in identity.blocked:
+            camera_aliases[route] = new_camera_alias()
+            continue
+        if prefix not in aliases_by_prefix:
+            aliases_by_prefix[prefix] = (
+                new_camera_alias() if alias in used_aliases else alias
+            )
+            used_aliases.add(aliases_by_prefix[prefix])
+        camera_aliases[route] = aliases_by_prefix[prefix]
+    registry_aliases = dict(aliases_by_prefix)
+    for target, retained in identity.retained_ids.items():
+        prefix = target.rpartition(":")[0]
+        if prefix in registry_aliases:
+            registry_aliases[retained.rpartition(":")[0]] = registry_aliases[prefix]
+    local_camera_specs = tuple(
+        spec for spec in local_camera_specs if spec.host not in identity.blocked
+    )
+    known_3667 = {
+        prefix
+        for key, prefix in identity.aliases.items()
+        if key.startswith("cloud:") and key[8:12] == "3667"
+    }
+    local_entity_specs = tuple(
+        spec
+        for spec in local_entity_specs
+        if spec.host not in identity.blocked
+        and identity.prefix(spec.host) not in known_3667
+    )
+    local_entity_hosts = {spec.host for spec in local_entity_specs}
+    image_level_entity_specs = tuple(
+        spec for spec in image_level_entity_specs if spec.host in local_entity_hosts
+    )
+    direct_rtsp_endpoints = {
+        host: endpoint
+        for host, endpoint in direct_rtsp_endpoints.items()
+        if host not in identity.blocked
+    }
+    eligible_cloud_cameras = tuple(
+        camera
+        for camera in cloud_cameras
+        if f"cloud:{camera.registration_id}" not in identity.blocked
+    )
+    command_camera_candidates = tuple(
+        camera
+        for camera in command_camera_candidates
+        if f"cloud:{camera.registration_id}" not in identity.blocked
+    )
+    if coordinator is not None:
+        coordinator.identity = identity
     orbweb_streams = build_orbweb_stream_bindings(
-        cloud_cameras,
+        eligible_cloud_cameras,
         local_camera_specs,
         local_macs,
         direct_rtsp_endpoints,
+        identity,
     )
     if manual_orbweb_camera is not None:
         orbweb_streams = (
@@ -298,6 +386,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
     orbweb_command_bindings = build_orbweb_command_bindings(
         command_camera_candidates,
         local_camera_specs,
+        identity,
     )
     orbweb_command_bindings, binding_conflicts = reconcile_orbweb_command_bindings(
         orbweb_streams, orbweb_command_bindings
@@ -351,6 +440,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             capabilities,
         )
         await orbweb_command_coordinator.async_config_entry_first_refresh()
+        orbweb_command_coordinator.identity = identity
     if cloud_command_cameras and cloud_client is not None and cloud_session is not None:
         cloud_coordinator = HubbleCloudCoordinator(
             hass,
@@ -361,6 +451,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
             capabilities,
         )
         await cloud_coordinator.async_config_entry_first_refresh()
+        cloud_coordinator.identity = identity
     model_by_registration = {
         camera.registration_id: camera.model_code for camera in cloud_cameras
     }
@@ -389,35 +480,50 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
         manual_orbweb_camera=manual_orbweb_camera,
         camera_aliases=camera_aliases,
         camera_routes={},
+        registry_aliases=registry_aliases,
         capabilities=capabilities,
+        identity=identity,
+        identity_store=identity_store,
+        identity_storage=identity_storage,
+        identity_migration=migration,
+        identity_review={},
     )
-    removed_entities = _remove_suppressed_local_entities(
-        hass,
-        entry,
-        local_camera_specs,
-        local_entity_specs,
-    )
-    removed_entities += _remove_unsafe_image_entities(
-        hass,
-        entry,
-        local_entity_specs,
-        image_level_entity_specs,
-    )
-    removed_entities += _remove_unsupported_orbweb_command_entities(
-        hass,
-        entry,
-        orbweb_command_cameras,
-    )
-    if removed_entities:
-        _LOGGER.info(
-            "Removed %d unsupported or unsafe Hubble entities",
-            removed_entities,
-        )
-    _migrate_3667_camera_entities(hass, entry, local_camera_specs)
+    from .repairs import update_identity_issues
+
+    update_identity_issues(hass, entry, rows)
     record_camera_routes(hass, entry, binding_conflicts)
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> None:
+    """Remove private identity storage only when the user removes the integration."""
+    await Store(
+        hass, 1, f"{DOMAIN}.{entry.entry_id}.identities", private=True
+    ).async_remove()
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: HubbleConfigEntry, device: dr.DeviceEntry
+) -> bool:
+    """Authorize HA's manual removal of a verified residual device only."""
+    if entry.state is not ConfigEntryState.LOADED:
+        return False
+    registry = er.async_get(hass)
+    device_registry = dr.async_get(hass)
+    current = device_registry.async_get(device.id)
+    if current is None:
+        return False
+    return can_remove_residual_device(
+        current,
+        entry.entry_id,
+        entry.runtime_data.identity,
+        tuple(dr.async_entries_for_config_entry(device_registry, entry.entry_id)),
+        lambda device_id: er.async_entries_for_device(
+            registry, device_id, include_disabled_entities=True
+        ),
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
@@ -439,171 +545,6 @@ async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> b
 async def _async_reload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> None:
     """Reload entities when local camera options change."""
     await hass.config_entries.async_reload(entry.entry_id)
-
-
-def _migrate_3667_camera_entities(
-    hass: HomeAssistant,
-    entry: HubbleConfigEntry,
-    specs: tuple[HubbleLocalCameraSpec, ...],
-) -> None:
-    """Move the legacy LAN camera to its cloud device and retain its entity ID."""
-    entities = er.async_get(hass)
-    devices = dr.async_get(hass)
-    devices_by_identifier = {
-        identifier: device
-        for device in dr.async_entries_for_config_entry(devices, entry.entry_id)
-        for identifier in device.identifiers
-    }
-    for spec in specs:
-        if spec.cloud_3667_id is None:
-            continue
-        legacy_id = entities.async_get_entity_id(
-            "camera", DOMAIN, f"{spec.host}:camera"
-        )
-        if legacy_id is None:
-            continue
-        legacy_entity = entities.async_get(legacy_id)
-        if legacy_entity is None or legacy_entity.config_entry_id != entry.entry_id:
-            continue
-
-        identifier = (DOMAIN, f"cloud:{spec.cloud_3667_id}")
-        unique_id = f"{identifier[1]}:camera"
-        duplicate_id = entities.async_get_entity_id("camera", DOMAIN, unique_id)
-        if duplicate_id is not None:
-            duplicate = entities.async_get(duplicate_id)
-            if duplicate is None or duplicate.config_entry_id != entry.entry_id:
-                continue
-            # Prefer the cloud entity if the old LAN entity was disabled.
-            if legacy_entity.disabled and not duplicate.disabled:
-                legacy_id, duplicate_id = duplicate_id, legacy_id
-
-        local_device = devices_by_identifier.get((DOMAIN, f"camera:{spec.host}"))
-        cloud_device = devices_by_identifier.get(identifier)
-        # Older Home Assistant versions can share a device across integrations.
-        if local_device is not None and not hasattr(local_device, "config_entry_id"):
-            if local_device.config_entries != {entry.entry_id}:
-                continue
-        if local_device is not None:
-            if cloud_device is None:
-                cloud_device = devices.async_update_device(
-                    local_device.id,
-                    new_identifiers=(
-                        local_device.identifiers - {(DOMAIN, f"camera:{spec.host}")}
-                    )
-                    | {identifier},
-                )
-            elif cloud_device.id != local_device.id and (
-                hasattr(cloud_device, "config_entry_id")
-                or cloud_device.config_entries == {entry.entry_id}
-            ):
-                devices.async_update_device(
-                    cloud_device.id,
-                    name_by_user=local_device.name_by_user or cloud_device.name_by_user,
-                    area_id=local_device.area_id or cloud_device.area_id,
-                    labels=local_device.labels | cloud_device.labels,
-                )
-
-        if duplicate_id is not None:
-            entities.async_remove(duplicate_id)
-        if cloud_device is not None:
-            entities.async_update_entity(
-                legacy_id, new_unique_id=unique_id, device_id=cloud_device.id
-            )
-        else:
-            entities.async_update_entity(legacy_id, new_unique_id=unique_id)
-
-        if (
-            local_device is not None
-            and cloud_device is not None
-            and local_device.id != cloud_device.id
-            and local_device.identifiers == {(DOMAIN, f"camera:{spec.host}")}
-            and not er.async_entries_for_device(
-                entities, local_device.id, include_disabled_entities=True
-            )
-        ):
-            devices.async_remove_device(local_device.id)
-
-
-def _remove_suppressed_local_entities(
-    hass: HomeAssistant,
-    entry: HubbleConfigEntry,
-    local_camera_specs: tuple[HubbleLocalCameraSpec, ...],
-    local_entity_specs: tuple[HubbleLocalCameraSpec, ...],
-) -> int:
-    """Remove obsolete local-only entities while preserving camera entities."""
-    active_hosts = {spec.host for spec in local_entity_specs}
-    suppressed_hosts = {
-        spec.host for spec in local_camera_specs if spec.host not in active_hosts
-    }
-    stale_unique_ids = {
-        f"{host}:{suffix}"
-        for host in suppressed_hosts
-        for suffix in _LOCAL_ENTITY_SUFFIXES
-    }
-    if not stale_unique_ids:
-        return 0
-
-    registry = er.async_get(hass)
-    removed = 0
-    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.unique_id not in stale_unique_ids:
-            continue
-        registry.async_remove(entity.entity_id)
-        removed += 1
-    return removed
-
-
-def _remove_unsafe_image_entities(
-    hass: HomeAssistant,
-    entry: HubbleConfigEntry,
-    local_entity_specs: tuple[HubbleLocalCameraSpec, ...],
-    image_level_entity_specs: tuple[HubbleLocalCameraSpec, ...],
-) -> int:
-    """Remove image entities that can terminate video on unsafe models."""
-    safe_hosts = {spec.host for spec in image_level_entity_specs}
-    unsafe_hosts = {
-        spec.host for spec in local_entity_specs if spec.host not in safe_hosts
-    }
-    stale_unique_ids = {
-        f"{host}:{suffix}"
-        for host in unsafe_hosts
-        for suffix in _LOCAL_IMAGE_ENTITY_SUFFIXES
-    }
-    if not stale_unique_ids:
-        return 0
-
-    registry = er.async_get(hass)
-    removed = 0
-    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.unique_id not in stale_unique_ids:
-            continue
-        registry.async_remove(entity.entity_id)
-        removed += 1
-    return removed
-
-
-def _remove_unsupported_orbweb_command_entities(
-    hass: HomeAssistant,
-    entry: HubbleConfigEntry,
-    cameras: tuple[HubbleCloudCamera, ...],
-) -> int:
-    """Remove 3667 controls whose local command returns no value."""
-    stale_unique_ids = {
-        f"cloud:{camera.registration_id}:{suffix}"
-        for camera in cameras
-        for suffix in _ORBWEB_3667_UNSUPPORTED_ENTITY_SUFFIXES
-    }
-    if not stale_unique_ids:
-        return 0
-
-    registry = er.async_get(hass)
-    removed = 0
-    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
-        if entity.unique_id not in stale_unique_ids:
-            continue
-        registry.async_remove(entity.entity_id)
-        removed += 1
-    return removed
 
 
 def _create_rtsp_restream(

@@ -11,7 +11,7 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import HubbleConfigEntry
 from .coordinator import HubbleLocalCoordinator
-from .entity import HubbleLocalEntity
+from .entity import HubbleLocalEntity, entity_unique_id, unique_entities
 
 
 async def async_setup_entry(
@@ -24,8 +24,13 @@ async def async_setup_entry(
     if coordinator is None:
         return
     async_add_entities(
-        HubbleConnectivitySensor(coordinator, spec.host)
-        for spec in entry.runtime_data.local_entity_specs
+        unique_entities(
+            (
+                HubbleConnectivitySensor(coordinator, spec.host)
+                for spec in entry.runtime_data.local_entity_specs
+            ),
+            entry.runtime_data.identity,
+        )
     )
 
 
@@ -38,7 +43,7 @@ class HubbleConnectivitySensor(HubbleLocalEntity, BinarySensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:connectivity"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "connectivity")
 
     @property
     def is_on(self) -> bool | None:

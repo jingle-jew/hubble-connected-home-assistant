@@ -9,10 +9,22 @@ It covers the tested 0667, 1667 (MBP167), Luvion Essential Connect 1844,
 
 GodofGTASA tested firmware `03.60.32` with the registration ID field blank.
 Home Assistant discovered the camera through the Hubble account's subscription
-list and played live video over Orbweb on the same LAN. The local sensor and
-control entities were unavailable in this setup. The cloud inventory returned
-no temperature or Wi-Fi strength.
-[Hardware report](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/4#issuecomment-7111737685) · [Sensor and control tracking](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6)
+list and played live video over Orbweb on the same LAN. **Live video is
+confirmed; sensors and controls are not yet verified.** Local sensor and
+control entities were unavailable in the reported setup, and the cloud
+inventory returned no temperature or Wi-Fi strength.
+
+[Hardware report](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/4#issuecomment-7111737685) · [Sensor and control testing (#6)](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/6)
+
+## Model 0864 (experimental)
+
+On firmware `3.60.64`, a development build discovered both cameras on the
+tester's Hubble account. Only one camera played live video in the reported
+test after restarting Home Assistant. The follow-up build has not yet been
+verified on both cameras. Sensors and controls are unverified. **This model
+is not listed as supported in a published release.**
+
+[0864 testing (#8)](https://github.com/jingle-jew/hubble-connected-home-assistant/issues/8)
 
 ## Hubble 0864 (experimental)
 

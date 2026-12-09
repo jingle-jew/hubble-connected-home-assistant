@@ -28,12 +28,13 @@ async def async_get_config_entry_diagnostics(
     cloud_coordinator = entry.runtime_data.cloud_coordinator
     orbweb_command_coordinator = entry.runtime_data.orbweb_command_coordinator
     aliases = entry.runtime_data.camera_aliases
+    registry_aliases = getattr(entry.runtime_data, "registry_aliases", aliases)
     registered = Counter[str]()
     disabled = Counter[str]()
     registry_devices: defaultdict[str, set[str]] = defaultdict(set)
     for entity in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id):
         key = entity.unique_id.rpartition(":")[0]
-        if (alias := aliases.get(key)) is not None:
+        if (alias := registry_aliases.get(key)) is not None:
             registered[alias] += 1
             disabled[alias] += int(entity.disabled)
             if entity.device_id is not None:
@@ -108,6 +109,7 @@ async def async_get_config_entry_diagnostics(
                 source,
             ), states in entry.runtime_data.capabilities.latest.items()
         ],
+        "identity_review": entry.runtime_data.identity_review,
         "manual_orbweb": (
             {
                 "configured": True,
@@ -202,6 +204,7 @@ def record_camera_routes(
     """Record setup decisions and pre-existing registry counts by camera alias."""
     runtime = entry.runtime_data
     aliases = runtime.camera_aliases
+    registry_aliases = getattr(runtime, "registry_aliases", aliases)
     cameras = runtime.camera_routes
     inventory_macs = Counter(
         mac
@@ -281,11 +284,11 @@ def record_camera_routes(
         cameras[aliases[key]]["binding_conflict"] = True
 
     registry_counts = Counter(
-        aliases[prefix]
+        registry_aliases[prefix]
         for entity in er.async_entries_for_config_entry(
             er.async_get(hass), entry.entry_id
         )
-        if (prefix := entity.unique_id.rpartition(":")[0]) in aliases
+        if (prefix := entity.unique_id.rpartition(":")[0]) in registry_aliases
     )
     for alias, details in cameras.items():
         details["registry_entities_before_setup"] = registry_counts[alias]

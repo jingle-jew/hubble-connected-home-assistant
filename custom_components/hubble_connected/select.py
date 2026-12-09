@@ -15,7 +15,12 @@ from .const import (
     ORBWEB_3667_BITRATE_OPTIONS,
 )
 from .coordinator import HubbleLocalCoordinator, HubbleOrbwebCommandCoordinator
-from .entity import HubbleLocalEntity, HubbleOrbwebCommandEntity
+from .entity import (
+    HubbleLocalEntity,
+    HubbleOrbwebCommandEntity,
+    entity_unique_id,
+    unique_entities,
+)
 from .local import HubbleLocalError
 from .orbweb.commands import HubbleOrbwebCommandError
 
@@ -53,7 +58,7 @@ async def async_setup_entry(
                     ),
                 )
             )
-    async_add_entities(entities)
+    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
 
 
 class HubbleNightVisionSelect(HubbleLocalEntity, SelectEntity):
@@ -67,7 +72,7 @@ class HubbleNightVisionSelect(HubbleLocalEntity, SelectEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:night_vision"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "night_vision")
 
     @property
     def current_option(self) -> str | None:
@@ -98,7 +103,9 @@ class HubbleVideoBitrateSelect(HubbleLocalEntity, SelectEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:video_bitrate_setting"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, host, "video_bitrate_setting"
+        )
 
     @property
     def current_option(self) -> str | None:
@@ -134,7 +141,9 @@ class HubbleOrbwebNightVisionSelect(HubbleOrbwebCommandEntity, SelectEntity):
         registration_id: str,
     ) -> None:
         super().__init__(coordinator, registration_id)
-        self._attr_unique_id = f"cloud:{registration_id}:night_vision"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", "night_vision"
+        )
 
     @property
     def available(self) -> bool:
@@ -173,7 +182,9 @@ class HubbleOrbwebVideoBitrateSelect(HubbleOrbwebCommandEntity, SelectEntity):
         registration_id: str,
     ) -> None:
         super().__init__(coordinator, registration_id)
-        self._attr_unique_id = f"cloud:{registration_id}:video_bitrate_setting"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", "video_bitrate_setting"
+        )
 
     @property
     def available(self) -> bool:
