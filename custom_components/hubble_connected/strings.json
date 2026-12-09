@@ -203,5 +203,17 @@
         }
       }
     }
+  },
+  "services": {
+    "diagnose_camera": {
+      "name": "Diagnose an 0864 camera",
+      "description": "Experimental read-only HTTP, cloud and RTSP diagnostic.",
+      "fields": {
+        "device_id": {
+          "name": "Camera",
+          "description": "Select one account-listed 0864 camera."
+        }
+      }
+    }
   }
 }

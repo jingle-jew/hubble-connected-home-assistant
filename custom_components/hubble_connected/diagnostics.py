@@ -110,6 +110,9 @@ async def async_get_config_entry_diagnostics(
             ), states in entry.runtime_data.capabilities.latest.items()
         ],
         "identity_review": entry.runtime_data.identity_review,
+        "diagnostic_0864": list(entry.runtime_data.diagnostic_0864.reports.values())
+        if hasattr(entry.runtime_data, "diagnostic_0864")
+        else [],
         "manual_orbweb": (
             {
                 "configured": True,

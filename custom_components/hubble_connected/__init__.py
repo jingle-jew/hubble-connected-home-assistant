@@ -20,6 +20,7 @@ from .cloud import (
     HubbleCloudCamera,
     HubbleCloudClient,
     HubbleCloudError,
+    HubbleCloudSession,
     parse_cloud_camera_ids,
 )
 from .const import (
@@ -49,6 +50,8 @@ from .coordinator import (
     HubbleLocalCoordinator,
     HubbleOrbwebCommandCoordinator,
 )
+from .diagnostic_0864 import DiagnosticStore
+from .diagnostic_action import register_diagnostic_action
 from .diagnostics import record_camera_routes
 from .discovery import (
     async_discover_cloud_cameras,
@@ -117,6 +120,9 @@ class HubbleRuntimeData:
     identity_storage: dict
     identity_migration: MigrationPlan
     identity_review: dict[str, int]
+    diagnostic_0864: DiagnosticStore
+    diagnostic_cloud_client: HubbleCloudClient | None
+    diagnostic_cloud_session: HubbleCloudSession | None
 
 
 type HubbleConfigEntry = ConfigEntry[HubbleRuntimeData]
@@ -124,6 +130,12 @@ type HubbleConfigEntry = ConfigEntry[HubbleRuntimeData]
 _LEGACY_BRIDGE_KEYS = frozenset(
     {"host", "port", "path", "username", "password", "stream_camera_host"}
 )
+
+
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Register the opt-in admin diagnostic action."""
+    register_diagnostic_action(hass)
+    return True
 
 
 async def async_migrate_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
@@ -487,6 +499,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
         identity_storage=identity_storage,
         identity_migration=migration,
         identity_review={},
+        diagnostic_0864=DiagnosticStore(),
+        diagnostic_cloud_client=cloud_client,
+        diagnostic_cloud_session=cloud_session,
     )
     from .repairs import update_identity_issues
 
@@ -528,6 +543,7 @@ async def async_remove_config_entry_device(
 
 async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
     """Unload a Hubble Connected config entry."""
+    await entry.runtime_data.diagnostic_0864.cancel()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         if entry.runtime_data.rtsp_restream is not None:

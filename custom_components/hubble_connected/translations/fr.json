@@ -203,5 +203,17 @@
         }
       }
     }
+  },
+  "services": {
+    "diagnose_camera": {
+      "name": "Diagnostiquer une caméra 0864",
+      "description": "Diagnostic expérimental en lecture seule des transports HTTP, cloud et RTSP.",
+      "fields": {
+        "device_id": {
+          "name": "Caméra",
+          "description": "Sélectionner une caméra 0864 du compte."
+        }
+      }
+    }
   }
 }

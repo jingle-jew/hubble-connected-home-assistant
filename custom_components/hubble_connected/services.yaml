@@ -1,0 +1,8 @@
+diagnose_camera:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            - integration: hubble_connected
