@@ -65,6 +65,7 @@ class HubbleNightVisionSelect(HubbleLocalEntity, SelectEntity):
     """Auto/on/off infrared night-vision control."""
 
     _attr_translation_key = "night_vision"
+    _value_field = "night_vision"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_options = list(NIGHT_VISION_VALUES)
     _attr_icon = "mdi:weather-night"
@@ -95,6 +96,7 @@ class HubbleVideoBitrateSelect(HubbleLocalEntity, SelectEntity):
     """Video bitrate control with firmware-verified values."""
 
     _attr_translation_key = "video_bitrate_setting"
+    _value_field = "video_bitrate"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_options = [str(value) for value in BITRATE_OPTIONS]
     _attr_icon = "mdi:tune-variant"

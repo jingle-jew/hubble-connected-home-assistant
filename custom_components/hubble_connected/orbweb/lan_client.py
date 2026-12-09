@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -37,6 +38,7 @@ ConnectionFactory = Callable[..., Awaitable[tuple[Any, Any]]]
 DirectListenerOpener = Callable[..., Awaitable[OrbwebDirectTunnelListener]]
 ControlExchange = Callable[..., Awaitable[RendezvousControlResult]]
 AuthenticationExchange = Callable[..., Awaitable[None]]
+_LOGGER = logging.getLogger(__name__)
 
 
 class OrbwebControlCannotConnect(ConnectionError):
@@ -55,6 +57,7 @@ async def async_open_lan_rtsp_mapping(
     auth_account: str = ORBWEB_AUTH_ACCOUNT,
     auth_password: str | None = None,
     auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
+    log_context: str | None = None,
     forward_timeout: float = DEFAULT_DIRECT_FORWARD_TIMEOUT,
     race_timeout: float = DEFAULT_DIRECT_RACE_TIMEOUT,
     handshake_timeout: float = DEFAULT_TUNNEL_HANDSHAKE_TIMEOUT,
@@ -91,11 +94,13 @@ async def async_open_lan_rtsp_mapping(
             additional_remote_ports=ORBWEB_ADDITIONAL_REMOTE_PORTS
             if auth_password is not None
             else (),
+            log_context=log_context,
         )
     )
     writer = None
     control_task: asyncio.Task[RendezvousControlResult] | None = None
     established_mapping: OrbwebPortMapping | None = None
+    authentication_started = False
     try:
         connected_host, reader, writer = await _async_open_control_connection(
             servers,
@@ -125,6 +130,7 @@ async def async_open_lan_rtsp_mapping(
         await _async_require_both(control_task, mapping_task)
         established_mapping = mapping_task.result()
         if auth_password is not None:
+            authentication_started = True
             await authentication_exchange(
                 established_mapping.host,
                 established_mapping.local_port(ORBWEB_AUTH_REMOTE_PORT),
@@ -134,7 +140,14 @@ async def async_open_lan_rtsp_mapping(
                 timeout=auth_timeout,
             )
         return established_mapping
-    except BaseException:
+    except BaseException as err:
+        if not isinstance(err, asyncio.CancelledError) and log_context is not None:
+            _LOGGER.debug(
+                "Orbweb %s state=setup_failed stage=%s error=%s",
+                log_context,
+                "authentication" if authentication_started else "direct_tunnel",
+                type(err).__name__,
+            )
         for task in (control_task, mapping_task):
             if task is not None and not task.done():
                 task.cancel()
@@ -144,10 +157,10 @@ async def async_open_lan_rtsp_mapping(
         )
         if (
             established_mapping is None
-            and mapping_task.done()
             and not mapping_task.cancelled()
             and mapping_task.exception() is None
         ):
+            # The direct handshake can win before the control exchange fails.
             established_mapping = mapping_task.result()
         if established_mapping is not None:
             await established_mapping.async_close()
