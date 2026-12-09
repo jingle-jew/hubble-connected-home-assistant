@@ -50,6 +50,8 @@ class HubbleLocalCameraSpec:
     source: str = "manual"
     cloud_mac: str | None = None
     cloud_registration_id: str | None = None
+    verified_mac: str | None = None
+    identity_conflict: bool = False
 
     @property
     def cloud_3667_id(self) -> str | None:

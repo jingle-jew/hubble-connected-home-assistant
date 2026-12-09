@@ -14,6 +14,7 @@ from homeassistant.loader import async_get_integration
 from .capability_probe import ProbeBusy, RouteUnavailable, Target
 from .const import DOMAIN
 from .discovery import ARP_PATH, normalize_mac, parse_arp_table
+from .identity import device_identifier
 from .local import HubbleLocalClient
 from .orbweb.commands import HubbleOrbwebCommandClient
 from .probe_registry import TRANSPORTS
@@ -24,8 +25,12 @@ ACTION = "discover_capabilities"
 def resolve_camera(runtime, identifiers):
     """Join registry IDs to a single account-listed camera and its existing bindings."""
     matches = []
+    identity = getattr(runtime, "identity", None)
     for camera in runtime.cloud_cameras:
-        if not camera.account_listed:
+        route = f"cloud:{camera.registration_id}"
+        if not camera.account_listed or (
+            identity is not None and route in identity.blocked
+        ):
             continue
         specs = [
             s
@@ -39,6 +44,10 @@ def resolve_camera(runtime, identifiers):
             if camera.orbweb_sid and s.target_id == camera.orbweb_sid
         ]
         keys.update(s.device_identifier for s in streams)
+        if identity is not None:
+            # Only select the canonical device; do not revive residual aliases.
+            keys = {device_identifier(identity.prefix(route))}
+            specs = [s for s in specs if s.host not in identity.blocked]
         if identifiers & keys:
             matches.append((camera, specs, streams))
     return matches
@@ -120,7 +129,12 @@ def register_probe_action(hass):
         matches = []
         if device:
             ids = {key for domain, key in device.identifiers if domain == DOMAIN}
-            for entry_id in device.config_entries:
+            entry_ids = (
+                (device.config_entry_id,)
+                if hasattr(device, "config_entry_id")
+                else device.config_entries
+            )
+            for entry_id in entry_ids:
                 entry = hass.config_entries.async_get_entry(entry_id)
                 if (
                     entry

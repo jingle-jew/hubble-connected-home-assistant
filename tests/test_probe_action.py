@@ -52,6 +52,7 @@ class ProbeActionTests(unittest.IsolatedAsyncioTestCase):
         )
         self.runtime = SimpleNamespace(
             probe=ProbeStore(),
+            identity_review={},
             cloud_cameras=(self.camera,),
             local_camera_specs=(self.spec,),
             orbweb_streams=(),

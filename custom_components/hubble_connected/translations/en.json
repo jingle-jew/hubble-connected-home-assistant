@@ -197,5 +197,27 @@
         }
       }
     }
+  },
+  "issues": {
+    "identity_review": {
+      "title": "Camera identity review recommended",
+      "description": "Hubble detected {confirmed_duplicate_entries} confirmed duplicate camera entries, {historical_camera_entries} historical camera entries not represented by a video route at this startup, {identity_conflicts} identity conflicts and {provisional_routes} provisional routes. {blocked_routes} ambiguous routes were not exposed. No entities were deleted. A temporary network or cloud outage can explain historical entries; review diagnostics before removing anything."
+    },
+    "identity_migration": {
+      "title": "Review camera identity migration",
+      "description": "{count} registry updates can preserve existing entity IDs while unifying historical identities on the same device. Review the exact entity list before approving. No devices or entities will be deleted.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Approve registry migration",
+            "description": "The following {count} entities will have their internal unique IDs updated, without changing their entity IDs, device IDs or settings:\n\n{entities}\n\nThe integration will reload, briefly interrupting camera streams. The plan is checked again at startup and skipped if anything changed."
+          }
+        },
+        "abort": {
+          "identity_plan_changed": "The migration preview has changed or is no longer available. Review the current repair again.",
+          "identity_reload_failed": "The integration could not be reloaded. Review its status before retrying."
+        }
+      }
+    }
   }
 }

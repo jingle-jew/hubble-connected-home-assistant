@@ -32,6 +32,7 @@ def load(name: str):
 load("const")
 cloud = load("cloud")
 local = load("local")
+load("identity")
 load("discovery")
 manual = load("manual_orbweb")
 rtsp = load("rtsp")
@@ -163,8 +164,8 @@ class HubbleStreamBindingTests(unittest.TestCase):
         binding = result[0]
         self.assertEqual(binding.key, spec.host)
         self.assertEqual(binding.route_host, spec.host)
-        self.assertEqual(binding.unique_id, f"{spec.host}:camera")
-        self.assertEqual(binding.device_identifier, f"camera:{spec.host}")
+        self.assertEqual(binding.unique_id, "cloud:registration-1:camera")
+        self.assertEqual(binding.device_identifier, "cloud:registration-1")
 
     def test_direct_rtsp_camera_does_not_get_duplicate_cloud_binding(self) -> None:
         spec = local.HubbleLocalCameraSpec(

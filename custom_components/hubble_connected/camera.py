@@ -18,7 +18,8 @@ from .const import (
     DIRECT_RTSP_USERNAME,
     DOMAIN,
 )
-from .entity import cloud_camera_device_info
+from .entity import cloud_camera_device_info, local_camera_device_info, unique_entities
+from .identity import device_identifier
 from .orbweb import (
     OrbwebLanMappingPool,
     OrbwebProtocolError,
@@ -38,19 +39,35 @@ async def async_setup_entry(
     """Set up the Hubble Connected camera entity."""
     entities: list[HubbleConnectedCamera] = []
     direct_hosts = entry.runtime_data.direct_rtsp_endpoints
+    identity = entry.runtime_data.identity
     cloud_devices = {
-        f"cloud:{camera.registration_id}": cloud_camera_device_info(camera)
+        identity.prefix(f"cloud:{camera.registration_id}"): cloud_camera_device_info(
+            camera, identity
+        )
         for camera in entry.runtime_data.cloud_cameras
-        if camera.model_code == "3667"
+        if f"cloud:{camera.registration_id}" not in identity.blocked
     }
+    local_specs = {spec.host: spec for spec in entry.runtime_data.local_camera_specs}
+    coordinator = entry.runtime_data.local_coordinator
+    local_data = coordinator.data if coordinator is not None else {}
+
+    def info(route):
+        prefix = identity.prefix(route)
+        spec = local_specs.get(route)
+        if spec is not None and (route in local_data or prefix not in cloud_devices):
+            return local_camera_device_info(spec, local_data.get(route), identity)
+        return cloud_devices.get(prefix)
+
+    selected = set()
     for spec in entry.runtime_data.local_camera_specs:
         endpoint = direct_hosts.get(spec.host)
         if endpoint is not None:
-            identifier = f"camera:{spec.host}"
-            unique_id = f"{spec.host}:camera"
-            if spec.cloud_3667_id:
-                identifier = f"cloud:{spec.cloud_3667_id}"
-                unique_id = f"{identifier}:camera"
+            prefix = identity.prefix(spec.host)
+            if prefix in selected:
+                continue
+            selected.add(prefix)
+            identifier = device_identifier(prefix)
+            unique_id = identity.entity_id(spec.host, "camera")
             entities.append(
                 HubbleConnectedCamera(
                     endpoint,
@@ -58,7 +75,7 @@ async def async_setup_entry(
                     name=spec.name,
                     unique_id=unique_id,
                     device_identifier=identifier,
-                    device_info=cloud_devices.get(identifier),
+                    device_info=info(spec.host),
                     backend="local_rtsp",
                 )
             )
@@ -67,6 +84,10 @@ async def async_setup_entry(
     if orbweb_mappings is not None:
         for binding in entry.runtime_data.orbweb_streams:
             if binding.key in orbweb_mappings.hosts:
+                prefix = identity.prefix(binding.key)
+                if prefix in selected:
+                    continue
+                selected.add(prefix)
                 entities.append(
                     HubbleConnectedCamera(
                         None,
@@ -74,7 +95,7 @@ async def async_setup_entry(
                         name=binding.name,
                         unique_id=binding.unique_id,
                         device_identifier=binding.device_identifier,
-                        device_info=cloud_devices.get(binding.device_identifier),
+                        device_info=info(binding.key),
                         backend="orbweb_lan",
                         rtsp_port=binding.rtsp_port,
                         rtsp_path=binding.rtsp_path,
@@ -91,7 +112,7 @@ async def async_setup_entry(
                 )
 
     if entities:
-        async_add_entities(entities)
+        async_add_entities(unique_entities(entities, identity))
 
 
 class HubbleConnectedCamera(Camera):

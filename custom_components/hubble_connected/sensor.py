@@ -18,7 +18,12 @@ from .coordinator import (
     HubbleLocalCoordinator,
     HubbleOrbwebCommandCoordinator,
 )
-from .entity import HubbleLocalEntity, cloud_camera_device_info
+from .entity import (
+    HubbleLocalEntity,
+    cloud_camera_device_info,
+    entity_unique_id,
+    unique_entities,
+)
 
 
 async def async_setup_entry(
@@ -94,7 +99,7 @@ async def async_setup_entry(
                     ),
                 )
             )
-    async_add_entities(entities)
+    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
 
 
 type HubbleCommandCoordinator = HubbleCloudCoordinator | HubbleOrbwebCommandCoordinator
@@ -117,7 +122,9 @@ class HubbleCommandSensor(CoordinatorEntity[HubbleCommandCoordinator], SensorEnt
         super().__init__(coordinator)
         self._registration_id = registration_id
         self._source = source
-        self._attr_unique_id = f"cloud:{registration_id}:{unique_suffix}"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", unique_suffix
+        )
 
     @property
     def available(self) -> bool:
@@ -131,7 +138,10 @@ class HubbleCommandSensor(CoordinatorEntity[HubbleCommandCoordinator], SensorEnt
 
     @property
     def device_info(self) -> DeviceInfo:
-        return cloud_camera_device_info(self.coordinator.cameras[self._registration_id])
+        return cloud_camera_device_info(
+            self.coordinator.cameras[self._registration_id],
+            getattr(self.coordinator, "identity", None),
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
@@ -221,7 +231,7 @@ class HubbleTemperatureSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:temperature"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "temperature")
 
     @property
     def native_value(self) -> float | None:
@@ -245,7 +255,7 @@ class HubbleWifiStrengthSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:wifi_strength"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "wifi_strength")
 
     @property
     def native_value(self) -> int | None:
@@ -265,7 +275,7 @@ class HubbleVideoBitrateSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:video_bitrate"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "video_bitrate")
 
     @property
     def native_value(self) -> int | None:
@@ -301,7 +311,7 @@ class HubbleBrightnessSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:brightness"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "brightness")
 
     @property
     def native_value(self) -> int | None:
@@ -319,7 +329,7 @@ class HubbleContrastSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:contrast"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "contrast")
 
     @property
     def native_value(self) -> int | None:

@@ -76,6 +76,7 @@ async def async_get_config_entry_diagnostics(
     return {
         "backend": backend,
         "capability_discovery": list(entry.runtime_data.probe.reports.values()),
+        "identity_review": entry.runtime_data.identity_review,
         "manual_orbweb": (
             {
                 "configured": True,
