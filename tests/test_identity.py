@@ -385,7 +385,7 @@ class MigrationTests(unittest.TestCase):
             identity=resolution,
             identity_migration=plan,
             direct_rtsp_endpoints={NEW_IP: None, parking: None},
-            orbweb_streams=(SimpleNamespace(key=reg_3667),),
+            orbweb_streams=(SimpleNamespace(unique_id=rows[2].unique_id),),
         )
         review = migration.review_counts(runtime, rows)
         self.assertEqual(plan.actions, ())

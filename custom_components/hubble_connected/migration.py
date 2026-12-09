@@ -68,7 +68,12 @@ def registry_anchors(
         for prefix in sorted({row.prefix for row in selected}):
             same = [row for row in selected if row.prefix == prefix]
             anchors.append(
-                Anchor(prefix, device.keys, any(not row.disabled for row in same))
+                Anchor(
+                    prefix,
+                    device.keys,
+                    any(not row.disabled for row in same),
+                    any(row.suffix == "camera" and not row.disabled for row in same),
+                )
             )
     return tuple(anchors)
 
@@ -283,9 +288,12 @@ def review_counts(runtime, rows: tuple[RegistryRow, ...]) -> dict[str, int]:
     """Report historical entries without declaring offline cameras deleted."""
     identity = runtime.identity
     routes = set(runtime.direct_rtsp_endpoints)
-    routes.update(binding.key for binding in runtime.orbweb_streams)
     expected = {identity.entity_id(route, "camera") for route in routes}
+    expected.update(binding.unique_id for binding in runtime.orbweb_streams)
     live_prefixes = {identity.prefix(route) for route in routes}
+    live_prefixes.update(
+        binding.unique_id.rpartition(":")[0] for binding in runtime.orbweb_streams
+    )
     duplicates = 0
     historical = 0
     for row in rows:

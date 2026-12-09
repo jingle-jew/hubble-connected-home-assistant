@@ -59,6 +59,7 @@ class Observation:
     route: str = field(repr=False)
     keys: frozenset[str] = field(repr=False)
     ambiguous: bool = False
+    unverified_manual_link: bool = False
 
 
 @dataclass(frozen=True)
@@ -66,6 +67,7 @@ class Anchor:
     prefix: str = field(repr=False)
     keys: frozenset[str] = field(repr=False)
     enabled: bool = True
+    camera_enabled: bool = False
 
 
 @dataclass
@@ -80,6 +82,7 @@ class Resolution:
     conflicted: set[str] = field(default_factory=set, repr=False)
     conflicts: int = 0
     provisional: int = 0
+    orbweb_video_prefixes: dict[str, str] = field(default_factory=dict, repr=False)
 
     def prefix(self, route: str) -> str:
         return self.prefixes.get(route, route)
@@ -186,6 +189,45 @@ def resolve(
                 else:
                     result.prefixes[item.route] = item.route
                     result.blocked.add(item.route)
+            if (
+                len(group) == 2
+                and len(cloud) == len(macs) == len(local_routes) == 1
+                and len(candidates) == 2
+                and not any(item.ambiguous for item in group)
+                and (not stored_macs or stored_macs == macs)
+            ):
+                cloud_route = next(iter(cloud))
+                local_route = next(iter(local_routes))
+                hardware_key = f"mac:{next(iter(macs))}"
+                local_evidence = [
+                    a for a in matched if a.camera_enabled and hardware_key in a.keys
+                ]
+                cloud_evidence = [
+                    a
+                    for a in matched
+                    if a.camera_enabled
+                    and a.prefix == cloud_route
+                    and cloud_route in a.keys
+                ]
+                if (
+                    any(item.route == cloud_route for item in group)
+                    and any(
+                        item.route == local_route and item.unverified_manual_link
+                        for item in group
+                    )
+                    and len(local_evidence) == len(cloud_evidence) == 1
+                    and local_evidence[0].prefix == local_route
+                    and candidates == {cloud_route, local_route}
+                    and local_evidence[0].keys <= keys
+                    and cloud_evidence[0].keys <= keys
+                ):
+                    # The owned Orbweb target is independent of the unverified IP.
+                    # Keep both registry identities; only resume the legacy video.
+                    result.prefixes[cloud_route] = cloud_route
+                    result.blocked.discard(cloud_route)
+                    result.prefixes[local_route] = local_route
+                    result.blocked.add(local_route)
+                    result.orbweb_video_prefixes[cloud_route] = local_route
             continue
         if candidates:
             prefix = next(iter(candidates))
@@ -226,6 +268,11 @@ def resolve(
     for prefix, owners in by_prefix.items():
         if len(owners) <= 1:
             continue
+        result.orbweb_video_prefixes = {
+            route: video_prefix
+            for route, video_prefix in result.orbweb_video_prefixes.items()
+            if video_prefix != prefix
+        }
         result.conflicts += 1
         for group in owners:
             for item in group:
@@ -234,6 +281,7 @@ def resolve(
                     result.blocked.add(item.route)
                     result.conflicted.add(item.route)
                     result.macs.pop(item.route, None)
+                    result.orbweb_video_prefixes.pop(item.route, None)
                     for key in item.keys:
                         if key not in saved:
                             result.aliases.pop(key, None)
@@ -250,6 +298,7 @@ def observations_for_cameras(
         if (mac := normalize_hardware_mac(camera.mac_address))
     )
     cloud_keys = {}
+    models = {}
     for camera in cloud_cameras:
         route = f"cloud:{camera.registration_id}"
         mac = normalize_hardware_mac(camera.mac_address)
@@ -257,6 +306,7 @@ def observations_for_cameras(
         if mac and counts[mac] == 1:
             keys.add(f"mac:{mac}")
         cloud_keys[camera.registration_id] = keys
+        models[camera.registration_id] = getattr(camera, "model_code", None)
         yield Observation(route, frozenset(keys), bool(mac and counts[mac] > 1))
     udids = {host: udid_alias(value) for host, value in (local_udids or {}).items()}
     udid_counts = Counter(key for key in udids.values() if key)
@@ -288,4 +338,11 @@ def observations_for_cameras(
             contradictory
             or getattr(spec, "identity_conflict", False)
             or bool(udid and udid_counts[udid] > 1),
+            unverified_manual_link=(
+                spec.source == "cloud_manual"
+                and models.get(registration) == "4855"
+                and not mac
+                and registration is not None
+                and keys == {f"cloud:{registration}"}
+            ),
         )

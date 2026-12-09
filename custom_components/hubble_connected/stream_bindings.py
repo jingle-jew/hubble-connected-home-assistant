@@ -255,12 +255,19 @@ def build_orbweb_stream_bindings(
             or camera.orbweb_password is None
         ):
             continue
+        video_prefix = identity.orbweb_video_prefixes.get(key)
         bindings.append(
             HubbleOrbwebStreamBinding(
                 key=key,
                 name=camera.name,
-                unique_id=identity.entity_id(key, "camera"),
-                device_identifier=device_identifier(identity.prefix(key)),
+                unique_id=(
+                    f"{video_prefix}:camera"
+                    if video_prefix is not None
+                    else identity.entity_id(key, "camera")
+                ),
+                device_identifier=device_identifier(
+                    video_prefix or identity.prefix(key)
+                ),
                 route_host=None,
                 target_id=camera.orbweb_sid,
                 auth_password=camera.orbweb_password,

@@ -33,7 +33,8 @@ def load(name: str):
 load("const")
 cloud = load("cloud")
 local = load("local")
-load("identity")
+identity = load("identity")
+migration = load("migration")
 load("discovery")
 manual = load("manual_orbweb")
 rtsp = load("rtsp")
@@ -71,6 +72,88 @@ def camera(
 
 class HubbleStreamBindingTests(unittest.TestCase):
     """Keep Orbweb video independent from optional LAN metadata."""
+
+    def test_4855_identity_review_keeps_verified_video_and_cloud_telemetry(self):
+        owned = camera(
+            registration_id="AA4855-synthetic", mac_address="02:00:00:00:00:01"
+        )
+        route = f"cloud:{owned.registration_id}"
+        host = "192.0.2.10"
+        spec = local.HubbleLocalCameraSpec(
+            "Camera",
+            host,
+            source="cloud_manual",
+            cloud_mac=owned.mac_address,
+            cloud_registration_id=owned.registration_id,
+        )
+        rows = (
+            migration.RegistryRow("camera.primary", f"{host}:camera", "local"),
+            migration.RegistryRow("camera.previous", f"{route}:camera", "cloud"),
+            *(
+                migration.RegistryRow(f"sensor.{suffix}", f"{route}:{suffix}", "cloud")
+                for suffix in ("temperature", "wifi_strength", "video_bitrate")
+            ),
+        )
+        devices = {
+            "local": migration.RegistryDevice(
+                "local", frozenset({route, "mac:020000000001"})
+            ),
+            "cloud": migration.RegistryDevice("cloud", frozenset({route})),
+        }
+        anchors = migration.registry_anchors(rows, devices)
+        saved = {}
+        for _ in range(2):
+            observations = identity.observations_for_cameras((owned,), (spec,), {})
+            resolved = identity.resolve(observations, saved, anchors)
+            (video,) = bindings.build_orbweb_stream_bindings(
+                (owned,), (spec,), {}, {host}, resolved
+            )
+            self.assertEqual(resolved.blocked, {host})
+            self.assertEqual(resolved.conflicts, 1)
+            self.assertFalse(migration.plan_migration(resolved, rows, devices).actions)
+            self.assertEqual(video.unique_id, rows[0].unique_id)
+            self.assertEqual(video.device_identifier, f"camera:{host}")
+            self.assertEqual(video.key, route)
+            self.assertIsNone(video.route_host)
+            review = migration.review_counts(
+                types.SimpleNamespace(
+                    identity=resolved,
+                    identity_migration=migration.plan_migration(
+                        resolved, rows, devices
+                    ),
+                    direct_rtsp_endpoints={},
+                    orbweb_streams=(video,),
+                ),
+                rows,
+            )
+            self.assertEqual(review["historical_camera_entries"], 1)
+            self.assertEqual(review["proposed_registry_updates"], 0)
+            for sensor in rows[2:]:
+                self.assertEqual(
+                    resolved.entity_id(route, sensor.suffix), sensor.unique_id
+                )
+            saved = resolved.aliases
+
+        for hardware_key in ("mac:020000000002", "cloud:AA4855-other"):
+            with self.subTest(hardware_key=hardware_key):
+                conflicted = {
+                    **devices,
+                    "local": migration.RegistryDevice(
+                        "local", devices["local"].keys | {hardware_key}
+                    ),
+                }
+                resolved = identity.resolve(
+                    identity.observations_for_cameras((owned,), (spec,), {}),
+                    {},
+                    migration.registry_anchors(rows, conflicted),
+                )
+                self.assertEqual(resolved.blocked, {host, route})
+                self.assertEqual(
+                    bindings.build_orbweb_stream_bindings(
+                        (owned,), (spec,), {}, {host}, resolved
+                    ),
+                    (),
+                )
 
     def test_two_same_name_and_model_cameras_have_distinct_bindings(self) -> None:
         first = camera(registration_id="AA0864-first", orbweb_sid="sid-first")

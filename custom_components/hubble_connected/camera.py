@@ -96,7 +96,11 @@ async def async_setup_entry(
                         name=binding.name,
                         unique_id=binding.unique_id,
                         device_identifier=binding.device_identifier,
-                        device_info=info(binding.key),
+                        device_info=(
+                            None
+                            if binding.key in identity.orbweb_video_prefixes
+                            else info(binding.key)
+                        ),
                         backend="orbweb_lan",
                         camera_alias=entry.runtime_data.camera_aliases[binding.key],
                         rtsp_port=binding.rtsp_port,

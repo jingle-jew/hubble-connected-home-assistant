@@ -309,6 +309,7 @@ class HubbleDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
             manual_orbweb_camera=None,
             camera_aliases={key: alias, other_key: other_alias},
             camera_routes={},
+            identity=SimpleNamespace(orbweb_video_prefixes={key: "192.0.2.55"}),
             identity_review={"historical_camera_entries": 1},
             capabilities=capability,
             orbweb_streams=(
@@ -337,6 +338,10 @@ class HubbleDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["identity_review"], {"historical_camera_entries": 1})
         self.assertEqual(result["cameras"][alias]["registry_entities_now"], 1)
         self.assertTrue(result["cameras"][alias]["binding_conflict"])
+        self.assertEqual(
+            result["cameras"][alias]["video_selection"],
+            "orbweb_verified_identity_fallback",
+        )
         self.assertTrue(result["cameras"][alias]["shared_target"])
         self.assertTrue(result["cameras"][other_alias]["registry_device_shared"])
         self.assertEqual(

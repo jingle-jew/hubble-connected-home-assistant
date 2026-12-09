@@ -290,6 +290,11 @@ def record_camera_routes(
         )
         if (prefix := entity.unique_id.rpartition(":")[0]) in registry_aliases
     )
+    recovered_video = {
+        aliases[binding.key]
+        for binding in runtime.orbweb_streams
+        if binding.key in runtime.identity.orbweb_video_prefixes
+    }
     for alias, details in cameras.items():
         details["registry_entities_before_setup"] = registry_counts[alias]
         details["mapping_shared"] = (
@@ -309,4 +314,6 @@ def record_camera_routes(
             "orbweb_lan": "orbweb_binding_selected",
             "none": "no_video_route",
         }[str(details["video_backend"])]
+        if alias in recovered_video:
+            details["video_selection"] = "orbweb_verified_identity_fallback"
         _LOGGER.debug("Hubble camera=%s setup=%s", alias, details)

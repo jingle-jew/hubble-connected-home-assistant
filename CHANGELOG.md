@@ -8,6 +8,12 @@ section when preparing a release.
 
 ## Unreleased
 
+### Fixed
+
+- Keep an independently verified 4855 Orbweb stream and cloud readings available
+  when a legacy registry conflict leaves the configured LAN address unverified.
+  The identity review remains visible and neither device is merged or removed.
+
 ## 0.1.2-beta.3 - 2026-12-09
 
 ### Added
