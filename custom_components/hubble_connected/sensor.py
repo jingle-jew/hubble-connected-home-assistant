@@ -21,7 +21,12 @@ from .coordinator import (
     HubbleLocalCoordinator,
     HubbleOrbwebCommandCoordinator,
 )
-from .entity import HubbleLocalEntity, cloud_camera_device_info
+from .entity import (
+    HubbleLocalEntity,
+    cloud_camera_device_info,
+    entity_unique_id,
+    unique_entities,
+)
 from .readings_7101 import Hubble7101ReadCoordinator, ReadingKey
 
 _READINGS_7101 = {
@@ -136,33 +141,44 @@ async def async_setup_entry(
                 )
             )
     if (readings_7101 := entry.runtime_data.readings_7101) is not None:
+        identity = entry.runtime_data.identity
         registry = er.async_get(hass)
-        specs_by_id = {
+        # Explicit user-provided associations may retain an old unbound sensor.
+        # Automatic ARP discovery alone is not proof that a legacy IP is safe.
+        manual_specs = {
             spec.cloud_registration_id: spec
             for spec in entry.runtime_data.local_camera_specs
+            if spec.source == "cloud_manual"
+            and not spec.identity_conflict
+            and spec.host not in identity.blocked
         }
         for key in readings_7101.sources:
             registration_id, field = key
-            device = cloud_camera_device_info(readings_7101.cameras[registration_id])
-            unique_id = f"cloud:{registration_id}:{field}"
-            if (spec := specs_by_id.get(registration_id)) is not None:
-                device["identifiers"].add((DOMAIN, f"camera:{spec.host}"))
-                device["name"] = spec.name
-                # Keep a legacy sensor's ID if it was already registered locally.
-                local_unique_id = f"{spec.host}:{field}"
-                local_entity_id = registry.async_get_entity_id(
-                    "sensor", DOMAIN, local_unique_id
+            route = f"cloud:{registration_id}"
+            if route in identity.blocked:
+                continue
+            device = cloud_camera_device_info(
+                readings_7101.cameras[registration_id], identity
+            )
+            unique_id = identity.entity_id(route, field)
+            if (spec := manual_specs.get(registration_id)) is not None and (
+                identity.prefix(spec.host) == identity.prefix(route)
+            ):
+                legacy_id = f"{spec.host}:{field}"
+                old_entity_id = registry.async_get_entity_id(
+                    "sensor", DOMAIN, legacy_id
                 )
+                old = registry.async_get(old_entity_id) if old_entity_id else None
                 if (
-                    local_entity_id is not None
-                    and registry.async_get(local_entity_id).config_entry_id
-                    == entry.entry_id
+                    old is not None
+                    and old.config_entry_id == entry.entry_id
+                    and old.device_id is None
                     and registry.async_get_entity_id("sensor", DOMAIN, unique_id)
                     is None
                 ):
-                    unique_id = local_unique_id
+                    unique_id = legacy_id
             entities.append(Hubble7101Sensor(readings_7101, key, unique_id, device))
-    async_add_entities(entities)
+    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
 
 
 class Hubble7101Sensor(CoordinatorEntity[Hubble7101ReadCoordinator], SensorEntity):
@@ -213,7 +229,9 @@ class HubbleCommandSensor(CoordinatorEntity[HubbleCommandCoordinator], SensorEnt
         super().__init__(coordinator)
         self._registration_id = registration_id
         self._source = source
-        self._attr_unique_id = f"cloud:{registration_id}:{unique_suffix}"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", unique_suffix
+        )
 
     @property
     def available(self) -> bool:
@@ -227,7 +245,10 @@ class HubbleCommandSensor(CoordinatorEntity[HubbleCommandCoordinator], SensorEnt
 
     @property
     def device_info(self) -> DeviceInfo:
-        return cloud_camera_device_info(self.coordinator.cameras[self._registration_id])
+        return cloud_camera_device_info(
+            self.coordinator.cameras[self._registration_id],
+            getattr(self.coordinator, "identity", None),
+        )
 
     @property
     def extra_state_attributes(self) -> dict[str, str]:
@@ -317,7 +338,7 @@ class HubbleTemperatureSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:temperature"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "temperature")
 
     @property
     def native_value(self) -> float | None:
@@ -341,7 +362,7 @@ class HubbleWifiStrengthSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:wifi_strength"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "wifi_strength")
 
     @property
     def native_value(self) -> int | None:
@@ -361,7 +382,7 @@ class HubbleVideoBitrateSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:video_bitrate"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "video_bitrate")
 
     @property
     def native_value(self) -> int | None:
@@ -397,7 +418,7 @@ class HubbleBrightnessSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:brightness"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "brightness")
 
     @property
     def native_value(self) -> int | None:
@@ -415,7 +436,7 @@ class HubbleContrastSensor(HubbleLocalEntity, SensorEntity):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:contrast"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "contrast")
 
     @property
     def native_value(self) -> int | None:

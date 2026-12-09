@@ -68,6 +68,7 @@ async def async_get_config_entry_diagnostics(
     backend = "+".join(backends) if backends else "local_only"
     return {
         "backend": backend,
+        "identity_review": entry.runtime_data.identity_review,
         "manual_orbweb": (
             {
                 "configured": True,
