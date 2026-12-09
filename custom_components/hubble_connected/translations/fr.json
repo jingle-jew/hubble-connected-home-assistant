@@ -1,4 +1,15 @@
 {
+  "services": {
+    "validate_camera": {
+      "name": "Valider ma caméra",
+      "description": "Lancer une validation manuelle sur une seule 7101 compatible. Retourne un rapport expurgé.",
+      "fields": {
+        "device_id": {"name": "Caméra", "description": "Sélectionnez une 7101, micrologiciel 03.60.32."},
+        "allow_writes": {"name": "Tester les écritures", "description": "Autorisez explicitement les changements temporaires des réglages d'image et leur restauration. Désactivé par défaut."},
+        "live_closed": {"name": "Le direct est fermé", "description": "Confirmez que toutes les vues en direct sont fermées. Obligatoire pour les écritures."}
+      }
+    }
+  },
   "config": {
     "abort": {
       "already_configured": "Hubble Connected est déjà configuré."

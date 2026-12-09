@@ -175,6 +175,31 @@ class HubbleOrbwebCommandClient:
         async with self._request_lock:
             return await self._mappings.async_with_idle_command(self._key, read)
 
+    async def async_write_idle_setting(self, field: str, value: int) -> None:
+        """Use only existing image setters, on the same media-idle transport."""
+        commands = {
+            "brightness": ("set_brightness", 1, 8),
+            "night_vision_code": ("set_night_vision", 0, 2),
+            "image_flip_code": ("set_flipup", 0, 1),
+        }
+        command, minimum, maximum = commands[field]
+        if type(value) is not int or not minimum <= value <= maximum:
+            raise HubbleOrbwebCommandProtocolError("Invalid setting value")
+
+        async def write(mapping: OrbwebPortMapping) -> None:
+            async with asyncio.timeout(5):
+                response = await self._async_http_command(
+                    mapping.host,
+                    mapping.local_port(ORBWEB_COMMAND_REMOTE_PORT),
+                    command,
+                    str(value),
+                )
+            if _parse_setter_result(command, response) != 0:
+                raise HubbleOrbwebCommandProtocolError("Setter rejected")
+
+        async with self._request_lock:
+            await self._mappings.async_with_idle_command(self._key, write)
+
     @staticmethod
     async def _async_http_command(
         host: str, port: int, command: str, value: str | None = None

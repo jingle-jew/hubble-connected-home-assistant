@@ -129,6 +129,7 @@ async def async_get_config_entry_diagnostics(
         "experimental_7101_readings": (
             readings_7101.diagnostics() if readings_7101 is not None else []
         ),
+        "validation_7101": (getattr(readings_7101, "validation_report", None)),
         "verified_controls": {
             # These mappings describe existing command controls only.
             "ceiling_mount": {"off": 0, "on": 1},

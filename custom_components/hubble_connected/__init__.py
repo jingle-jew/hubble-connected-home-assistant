@@ -131,6 +131,14 @@ _LEGACY_BRIDGE_KEYS = frozenset(
 )
 
 
+async def async_setup(hass: HomeAssistant, config: dict) -> bool:
+    """Expose the experimental action without executing any diagnostic."""
+    from .validation_7101 import register_validation_action
+
+    register_validation_action(hass)
+    return True
+
+
 async def async_migrate_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
     """Remove unsupported development-bridge settings from older entries."""
     if entry.version >= 2:

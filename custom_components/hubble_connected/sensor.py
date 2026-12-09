@@ -178,7 +178,11 @@ async def async_setup_entry(
                 ):
                     unique_id = legacy_id
             entities.append(Hubble7101Sensor(readings_7101, key, unique_id, device))
-    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
+    entities = list(unique_entities(entities, entry.runtime_data.identity))
+    for entity in entities:
+        if isinstance(entity, Hubble7101Sensor):
+            entity.coordinator.sensor_ids[entity._key] = entity.unique_id
+    async_add_entities(entities)
 
 
 class Hubble7101Sensor(CoordinatorEntity[Hubble7101ReadCoordinator], SensorEntity):

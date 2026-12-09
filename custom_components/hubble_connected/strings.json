@@ -1,4 +1,15 @@
 {
+  "services": {
+    "validate_camera": {
+      "name": "Validate my camera",
+      "description": "Run one manual validation of a supported 7101. Returns a redacted report.",
+      "fields": {
+        "device_id": {"name": "Camera", "description": "Select one 7101, firmware 03.60.32."},
+        "allow_writes": {"name": "Test writes", "description": "Explicitly authorize temporary image-setting changes and restoration. Off by default."},
+        "live_closed": {"name": "Live video is closed", "description": "Confirm that all live views are closed. Required for writes."}
+      }
+    }
+  },
   "config": {
     "abort": {
       "already_configured": "Hubble Connected is already configured."

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from unittest.mock import AsyncMock, patch
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from test_cloud import FakeResponse
 
@@ -38,7 +38,9 @@ class SyntheticCloud:
             "device_status": {"environment": {"temperature": 99}},
         }
         self.profile = "hubble"
+        self.extra_records = []
         self.published = []
+        self.published_targets = []
         self.jobs = {}
         self.polls = []
         self.results = {
@@ -51,11 +53,17 @@ class SyntheticCloud:
             if kwargs["headers"]["X-Auth-Tenant"] != self.profile:
                 return FakeResponse(401, None)
             return FakeResponse(200, {"data": {"authentication_token": TOKEN}})
-        assert url.endswith(f"/{self.record['registration_id']}/publish_command.json")
+        targets = [
+            record["registration_id"]
+            for record in [self.record, *self.extra_records]
+            if url.endswith(f"/{record['registration_id']}/publish_command.json")
+        ]
+        assert len(targets) == 1
         assert kwargs["params"] == {"api_key": TOKEN}
         assert kwargs["json"]["attributes"] is None
         command = kwargs["json"]["command"]
         self.published.append(command)
+        self.published_targets.append(targets[0])
         job_id = f"fixture-job-{len(self.published)}"
         self.jobs[job_id] = command
         return FakeResponse(202, {"id": job_id, "responsePojo": {"status": 202}})
@@ -65,9 +73,12 @@ class SyntheticCloud:
         if path == "/v6/devices/own.json":
             return FakeResponse(200, {"data": []})
         if path == "/v2/devices/subscriptions":
-            return FakeResponse(200, {"data": {"devices": [self.record]}})
-        if path == f"/v6/devices/{self.record['registration_id']}.json":
-            return FakeResponse(200, {"data": self.record})
+            return FakeResponse(
+                200, {"data": {"devices": [self.record, *self.extra_records]}}
+            )
+        for record in [self.record, *self.extra_records]:
+            if path == f"/v6/devices/{record['registration_id']}.json":
+                return FakeResponse(200, {"data": record})
         assert path.startswith("/v1/jobs/")
         assert kwargs["params"] == {"api_key": TOKEN}
         job = path.rsplit("/", 1)[1]
@@ -91,6 +102,10 @@ class SyntheticMapping:
 
     def __init__(self):
         self.commands = []
+        self.writes = []
+        self.write_behavior = "apply"
+        self.block_after_first_write = False
+        self.write_applied = asyncio.Event()
         self.ports_requested = []
         self.replies = {
             "get_brightness": (200, "get_brightness: 5"),
@@ -118,13 +133,32 @@ class SyntheticMapping:
             target = request.split(" ")[1]
             prefix = "/?action=command&command="
             assert target.startswith(prefix)
-            getter = target.removeprefix(prefix)
+            query = parse_qs(urlsplit(target).query)
+            getter = query["command"][0]
             self.commands.append(getter)
             self.command_started.set()
             if self.block_command:
                 await reader.read()
                 return
-            status, value = self.replies[getter]
+            if getter.startswith("set_"):
+                requested = int(query["value"][0])
+                self.writes.append((getter, requested))
+                read_command = {
+                    "set_brightness": "get_brightness",
+                    "set_night_vision": "get_night_vision",
+                    "set_flipup": "value_flipup",
+                }[getter]
+                if self.write_behavior == "apply" or (
+                    self.write_behavior == "fail_restore" and len(self.writes) == 1
+                ):
+                    self.replies[read_command] = (200, f"{read_command}: {requested}")
+                if self.block_after_first_write and len(self.writes) == 1:
+                    self.write_applied.set()
+                    await reader.read()
+                    return
+                status, value = 200, f"{getter}: 0"
+            else:
+                status, value = self.replies[getter]
             writer.write(f"HTTP/1.1 {status} Response\r\n\r\n{value}".encode())
             await writer.drain()
         finally:
@@ -289,6 +323,276 @@ class Test7101HomeAssistant(unittest.IsolatedAsyncioTestCase):
     async def read_all(self):
         for _ in range(5):
             await self.refresh()
+
+    async def validate_camera(self, device_id=None, **options):
+        if device_id is None:
+            camera_id = self.hass.states.async_all("camera")[0].entity_id
+            device_id = self.registry.async_get(camera_id).device_id
+        return await self.hass.services.async_call(
+            self.integration.DOMAIN,
+            "validate_camera",
+            {"device_id": device_id, **options},
+            blocking=True,
+            return_response=True,
+        )
+
+    async def test_manual_validation_default_is_read_only_and_updates_ha(self):
+        from custom_components.hubble_connected.diagnostics import (
+            async_get_config_entry_diagnostics,
+        )
+
+        await self.setup_camera()
+        self.assertEqual(self.mapping.commands, [])
+        self.assertEqual(self.cloud.published, [])
+        before = {entry.entity_id for entry in self.registry.entities.values()}
+        report = await self.validate_camera()
+        self.assertEqual(report["build"], "7101-validation-01")
+        self.assertEqual(len(report["readings"]), 5)
+        for item in report["readings"].values():
+            self.assertEqual(item["read"], "fresh")
+            self.assertEqual(item["entity"], "matches")
+        for item in report["writes"].values():
+            self.assertEqual(item["reason"], "not_authorized")
+        self.assertEqual(self.mapping.writes, [])
+        self.assertEqual(self.cloud.published, [TEMPERATURE, BITRATE])
+        self.assertEqual(
+            before, {entry.entity_id for entry in self.registry.entities.values()}
+        )
+        diagnostics = await async_get_config_entry_diagnostics(self.hass, self.entry)
+        self.assertEqual(diagnostics["validation_7101"], report)
+        for secret in (
+            REGISTRATION_ID,
+            CAMERA_NAME,
+            SID,
+            PASSWORD,
+            TOKEN,
+            ADDRESS,
+            "https://",
+        ):
+            self.assertNotIn(secret, json.dumps(report))
+
+    async def test_manual_validation_reports_cache_and_failed_reads(self):
+        await self.setup_camera()
+        await self.refresh()
+        self.cloud.results[TEMPERATURE] = ("500", "value_temperature: 0")
+        self.mapping.replies["get_brightness"] = (200, "")
+        report = await self.validate_camera()
+        self.assertEqual(report["readings"]["temperature"]["read"], "cached")
+        self.assertEqual(report["readings"]["temperature"]["value"], 20.0)
+        self.assertEqual(report["readings"]["brightness"]["read"], "failed")
+        self.assertEqual(report["readings"]["brightness"]["entity"], "unavailable")
+        self.assertEqual(self.mapping.writes, [])
+
+    async def test_manual_validation_requires_both_write_flags(self):
+        await self.setup_camera()
+        report = await self.validate_camera(allow_writes=True)
+        for item in report["writes"].values():
+            self.assertEqual(item["reason"], "live_not_confirmed_closed")
+        self.assertEqual(self.mapping.writes, [])
+
+    async def test_manual_validation_selects_only_one_7101(self):
+        from homeassistant.helpers import device_registry as dr
+
+        from custom_components.hubble_connected.identity import device_identifier
+
+        second_id = "AA7101-second-fixture-camera"
+        second_sid = "fixture-second-sid"
+        self.cloud.extra_records.append(
+            {
+                **self.cloud.record,
+                "registration_id": second_id,
+                "name": "Second fixture camera",
+                "orbweb": {"sid": second_sid, "password": "second-fixture-password"},
+            }
+        )
+        second_mapping = SyntheticMapping()
+        await second_mapping.async_start()
+        self.addAsyncCleanup(second_mapping.async_close)
+        self.open_mapping.side_effect = lambda *args, **kwargs: (
+            second_mapping if kwargs["target_id"] == second_sid else self.mapping
+        )
+        await self.setup_camera()
+        self.assertEqual(len(self.coordinator.cameras), 2)
+        prefix = self.entry.runtime_data.identity.prefix(f"cloud:{second_id}")
+        device = next(
+            device
+            for device in dr.async_entries_for_config_entry(
+                dr.async_get(self.hass), self.entry.entry_id
+            )
+            if (self.integration.DOMAIN, device_identifier(prefix))
+            in device.identifiers
+        )
+        report = await self.validate_camera(
+            device.id, allow_writes=True, live_closed=True
+        )
+        self.assertEqual(self.cloud.published_targets, [second_id, second_id])
+        self.assertEqual(self.mapping.commands, [])
+        self.assertEqual(len(second_mapping.writes), 6)
+        self.assertEqual(report["writes"]["brightness"]["restoration"], "confirmed")
+
+    async def test_manual_validation_reports_absent_or_unavailable_entities(self):
+        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+
+        await self.setup_camera()
+        brightness = self.sensor_state("brightness")
+        self.registry.async_remove(brightness.entity_id)
+        entity = self.sensor_state("image_flip_code")
+        self.registry.async_update_entity(
+            entity.entity_id, disabled_by=RegistryEntryDisabler.USER
+        )
+        await self.hass.async_block_till_done()
+        report = await self.validate_camera()
+        self.assertEqual(report["readings"]["brightness"]["read"], "fresh")
+        self.assertEqual(report["readings"]["brightness"]["entity"], "absent")
+        self.assertEqual(report["readings"]["image_flip_code"]["read"], "fresh")
+        self.assertEqual(report["readings"]["image_flip_code"]["entity"], "unavailable")
+
+    async def test_manual_validation_applies_and_restores_all_three(self):
+        await self.setup_camera()
+        report = await self.validate_camera(allow_writes=True, live_closed=True)
+        self.assertEqual(
+            self.mapping.writes,
+            [
+                ("set_brightness", 6),
+                ("set_brightness", 5),
+                ("set_night_vision", 1),
+                ("set_night_vision", 0),
+                ("set_flipup", 1),
+                ("set_flipup", 0),
+            ],
+        )
+        for item in report["writes"].values():
+            self.assertEqual(item["result"], "applied")
+            self.assertEqual(item["restoration"], "confirmed")
+        self.assertEqual(self.cloud.published, [TEMPERATURE, BITRATE])
+
+    async def test_manual_validation_ignored_writes_are_not_success(self):
+        self.mapping.write_behavior = "ignore"
+        await self.setup_camera()
+        report = await self.validate_camera(allow_writes=True, live_closed=True)
+        for item in report["writes"].values():
+            self.assertEqual(item["reason"], "value_unchanged")
+            self.assertEqual(item["restoration"], "confirmed")
+        self.assertEqual(len(self.mapping.writes), 6)
+
+    async def test_manual_validation_stops_when_restore_fails(self):
+        self.mapping.write_behavior = "fail_restore"
+        await self.setup_camera()
+        report = await self.validate_camera(allow_writes=True, live_closed=True)
+        self.assertEqual(report["writes"]["brightness"]["restoration"], "unconfirmed")
+        self.assertEqual(report["writes"]["brightness"]["initial"], 5)
+        self.assertEqual(
+            report["writes"]["night_vision_code"]["reason"],
+            "previous_restoration_unconfirmed",
+        )
+        self.assertEqual(
+            report["writes"]["image_flip_code"]["reason"],
+            "previous_restoration_unconfirmed",
+        )
+        self.assertEqual(
+            self.mapping.writes, [("set_brightness", 6), ("set_brightness", 5)]
+        )
+
+    async def test_manual_validation_live_connection_prevents_writes(self):
+        await self.setup_camera()
+        pool = self.entry.runtime_data.orbweb_mappings
+        key = self.entry.runtime_data.orbweb_streams[0].key
+        stable = await pool.async_get_stable_mapping(key)
+        reader, writer = await asyncio.open_connection(stable.host, stable.port)
+        try:
+            writer.write(b"live\n")
+            await writer.drain()
+            self.assertEqual(await reader.readline(), b"live\n")
+            report = await self.validate_camera(allow_writes=True, live_closed=True)
+            for item in report["writes"].values():
+                self.assertEqual(item["reason"], "initial_media_busy")
+            self.assertEqual(self.mapping.writes, [])
+            writer.write(b"still live\n")
+            await writer.drain()
+            self.assertEqual(await reader.readline(), b"still live\n")
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    async def test_manual_validation_rejects_unsupported_device(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        self.cloud.record["firmware_version"] = "03.60.33"
+        await self.setup_camera()
+        with self.assertRaises(HomeAssistantError):
+            await self.validate_camera(allow_writes=True, live_closed=True)
+        self.assertEqual(self.mapping.writes, [])
+        self.assertEqual(self.cloud.published, [])
+
+    async def test_validation_cancellation_restores_and_skips_remaining_writes(self):
+        await self.setup_camera()
+        client = self.coordinator._orbweb_clients[REGISTRATION_ID]
+        original = client.async_write_idle_setting
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def delayed(field, value):
+            await original(field, value)
+            if field == "brightness" and value == 6:
+                started.set()
+                await release.wait()
+
+        with patch.object(client, "async_write_idle_setting", side_effect=delayed):
+            task = asyncio.create_task(
+                self.coordinator.async_validate(
+                    REGISTRATION_ID, allow_writes=True, live_closed=True
+                )
+            )
+            async with asyncio.timeout(5):
+                await started.wait()
+                task.cancel()
+                await asyncio.sleep(0)
+                release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await task
+        self.assertEqual(
+            self.mapping.writes, [("set_brightness", 6), ("set_brightness", 5)]
+        )
+        report = self.coordinator.validation_report
+        self.assertEqual(report["writes"]["brightness"]["restoration"], "confirmed")
+        self.assertEqual(
+            report["writes"]["night_vision_code"]["reason"], "validation_cancelled"
+        )
+
+    async def test_video_preempts_write_and_unconfirmed_restore_stops_test(self):
+        self.mapping.block_after_first_write = True
+        await self.setup_camera()
+        task = asyncio.create_task(
+            self.validate_camera(allow_writes=True, live_closed=True)
+        )
+        async with asyncio.timeout(5):
+            await self.mapping.write_applied.wait()
+            pool = self.entry.runtime_data.orbweb_mappings
+            key = self.entry.runtime_data.orbweb_streams[0].key
+            stable = await pool.async_get_stable_mapping(key)
+            reader, writer = await asyncio.open_connection(stable.host, stable.port)
+            try:
+                writer.write(b"live\n")
+                await writer.drain()
+                self.assertEqual(await reader.readline(), b"live\n")
+                report = await task
+                self.assertEqual(
+                    report["writes"]["brightness"]["restoration"], "unconfirmed"
+                )
+                self.assertEqual(
+                    report["writes"]["brightness"]["restore_setter_reason"],
+                    "media_busy",
+                )
+                self.assertEqual(
+                    report["writes"]["night_vision_code"]["reason"],
+                    "previous_restoration_unconfirmed",
+                )
+                self.assertEqual(self.mapping.writes, [("set_brightness", 6)])
+                writer.write(b"still live\n")
+                await writer.drain()
+                self.assertEqual(await reader.readline(), b"still live\n")
+            finally:
+                writer.close()
+                await writer.wait_closed()
 
     async def test_subscription_loads_exactly_five_read_only_sensors(self):
         from custom_components.hubble_connected.diagnostics import (
@@ -462,14 +766,14 @@ class Test7101HomeAssistant(unittest.IsolatedAsyncioTestCase):
             pool = self.entry.runtime_data.orbweb_mappings
             key = self.entry.runtime_data.orbweb_streams[0].key
             stable = await pool.async_get_stable_mapping(key)
-            await refresh
-            await second_refresh
-            await self.mapping.command_closed.wait()
             reader, writer = await asyncio.open_connection(stable.host, stable.port)
             try:
                 writer.write(b"live\n")
                 await writer.drain()
                 self.assertEqual(await reader.readline(), b"live\n")
+                await refresh
+                await second_refresh
+                await self.mapping.command_closed.wait()
                 await self.refresh()
                 await self.refresh()
                 self.assertEqual(self.mapping.commands, ["get_brightness"])

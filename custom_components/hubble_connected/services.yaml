@@ -1,0 +1,16 @@
+validate_camera:
+  fields:
+    device_id:
+      required: true
+      selector:
+        device:
+          filter:
+            integration: hubble_connected
+    allow_writes:
+      default: false
+      selector:
+        boolean:
+    live_closed:
+      default: false
+      selector:
+        boolean:
