@@ -109,6 +109,9 @@ class HubbleStreamBindingTests(unittest.TestCase):
                 (owned,), (spec,), {}, {host}, resolved
             )
             self.assertEqual(resolved.blocked, {host})
+            self.assertEqual(
+                resolved.blocked_reasons, {host: "manual_lan_hardware_unverified"}
+            )
             self.assertEqual(resolved.conflicts, 1)
             self.assertFalse(migration.plan_migration(resolved, rows, devices).actions)
             self.assertEqual(video.unique_id, rows[0].unique_id)

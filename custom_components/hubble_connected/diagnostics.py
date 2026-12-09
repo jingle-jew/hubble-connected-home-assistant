@@ -295,6 +295,9 @@ def record_camera_routes(
         for binding in runtime.orbweb_streams
         if binding.key in runtime.identity.orbweb_video_prefixes
     }
+    for route, reason in runtime.identity.blocked_reasons.items():
+        if route in aliases:
+            cameras[aliases[route]]["identity_block_reason"] = reason
     for alias, details in cameras.items():
         details["registry_entities_before_setup"] = registry_counts[alias]
         details["mapping_shared"] = (

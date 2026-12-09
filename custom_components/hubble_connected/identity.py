@@ -79,6 +79,7 @@ class Resolution:
     blocked_entity_ids: set[str] = field(default_factory=set, repr=False)
     historical_prefixes: dict[str, str] = field(default_factory=dict, repr=False)
     blocked: set[str] = field(default_factory=set, repr=False)
+    blocked_reasons: dict[str, str] = field(default_factory=dict, repr=False)
     conflicted: set[str] = field(default_factory=set, repr=False)
     conflicts: int = 0
     provisional: int = 0
@@ -86,6 +87,10 @@ class Resolution:
 
     def prefix(self, route: str) -> str:
         return self.prefixes.get(route, route)
+
+    def block(self, route: str, reason: str) -> None:
+        self.blocked.add(route)
+        self.blocked_reasons[route] = reason
 
     def entity_id(self, route: str, suffix: str) -> str:
         """Return the registry unique ID, not the user-visible entity ID."""
@@ -154,13 +159,23 @@ def resolve(
             for key, value in saved.items()
             if key.startswith("mac:") and value in candidates
         }
+        hardware_conflict = len(macs) > 1 or bool(
+            macs and stored_macs and macs != stored_macs
+        )
         if (
             len(candidates) > 1
-            or len(macs) > 1
+            or hardware_conflict
             or len(cloud) > 1
             or len(local_routes) > 1
-            or (macs and stored_macs and macs != stored_macs)
         ):
+            if hardware_conflict:
+                reason = "conflicting_hardware_evidence"
+            elif len(cloud) > 1:
+                reason = "multiple_cloud_registrations"
+            elif len(local_routes) > 1:
+                reason = "multiple_lan_routes"
+            else:
+                reason = "competing_registry_identities"
             result.conflicts += 1
             for item in group:
                 result.conflicted.add(item.route)
@@ -188,7 +203,7 @@ def resolve(
                     result.prefixes[item.route] = next(iter(exact))
                 else:
                     result.prefixes[item.route] = item.route
-                    result.blocked.add(item.route)
+                    result.block(item.route, reason)
             if (
                 len(group) == 2
                 and len(cloud) == len(macs) == len(local_routes) == 1
@@ -225,8 +240,9 @@ def resolve(
                     # Keep both registry identities; only resume the legacy video.
                     result.prefixes[cloud_route] = cloud_route
                     result.blocked.discard(cloud_route)
+                    result.blocked_reasons.pop(cloud_route, None)
                     result.prefixes[local_route] = local_route
-                    result.blocked.add(local_route)
+                    result.block(local_route, "manual_lan_hardware_unverified")
                     result.orbweb_video_prefixes[cloud_route] = local_route
             continue
         if candidates:
@@ -237,7 +253,7 @@ def resolve(
             result.conflicts += 1
             for item in group:
                 result.prefixes[item.route] = item.route
-                result.blocked.add(item.route)
+                result.block(item.route, "multiple_historical_identities")
                 result.conflicted.add(item.route)
             continue
         elif cloud:
@@ -251,7 +267,8 @@ def resolve(
             result.provisional += 1
             # An unverified IP cannot impersonate a previously verified camera.
             if prefix in saved.values() or any(a.prefix == prefix for a in anchors):
-                result.blocked.update(item.route for item in group)
+                for item in group:
+                    result.block(item.route, "unverified_existing_identity")
         for item in group:
             result.prefixes[item.route] = prefix
             if len(macs) == 1:
@@ -278,7 +295,7 @@ def resolve(
             for item in group:
                 if result.prefixes[item.route] == prefix:
                     result.prefixes[item.route] = item.route
-                    result.blocked.add(item.route)
+                    result.block(item.route, "shared_saved_identity")
                     result.conflicted.add(item.route)
                     result.macs.pop(item.route, None)
                     result.orbweb_video_prefixes.pop(item.route, None)
