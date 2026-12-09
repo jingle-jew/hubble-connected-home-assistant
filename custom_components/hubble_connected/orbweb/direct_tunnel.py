@@ -93,6 +93,7 @@ class OrbwebDirectTunnelListener:
         keepalive_initial_delay: float = DEFAULT_KEEPALIVE_INITIAL_DELAY,
         keepalive_interval: float = DEFAULT_KEEPALIVE_INTERVAL,
         private_value: int | None = None,
+        log_context: str | None = None,
     ) -> OrbwebPortMapping:
         """Accept, authenticate, and transfer one direct socket to a mapping."""
         if self._closed:
@@ -129,6 +130,7 @@ class OrbwebDirectTunnelListener:
                 server_factory=mapping_server_factory,
                 keepalive_initial_delay=keepalive_initial_delay,
                 keepalive_interval=keepalive_interval,
+                log_context=log_context,
             )
             transferred = True
             return mapping

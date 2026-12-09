@@ -110,6 +110,7 @@ class HubbleCloudCamera:
     structure_device_keys: tuple[str, ...] = ()
     orbweb_sid: str | None = field(default=None, repr=False)
     orbweb_password: str | None = field(default=None, repr=False)
+    discovery_source: str = "unknown"
 
     account_listed: bool = False
 
@@ -453,7 +454,9 @@ class HubbleCloudClient:
             )
 
         cameras = {
-            camera.registration_id: replace(camera, account_listed=True)
+            camera.registration_id: replace(
+                camera, account_listed=True, discovery_source="owned"
+            )
             for camera in inventory
         }
         commands = {
@@ -489,7 +492,14 @@ class HubbleCloudClient:
                     raise
                 incomplete = True
             else:
-                camera = replace(camera, account_listed=key in subscriptions)
+                camera = replace(
+                    camera,
+                    account_listed=key in subscriptions,
+                    discovery_source=(
+                        "manual_id" if key in manual_ids else "subscription"
+                    ),
+                )
+
                 cameras[key] = camera
                 if key in manual_ids or camera.model_code == "3667":
                     commands[key] = camera

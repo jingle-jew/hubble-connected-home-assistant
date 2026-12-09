@@ -86,6 +86,7 @@ class HubbleLocalCameraData:
     timezone: str | None = None
     motion_area: str | None = None
     error: str | None = None
+    transport_error: str | None = None
 
 
 def parse_local_camera_specs(value: str) -> tuple[HubbleLocalCameraSpec, ...]:
@@ -335,7 +336,15 @@ class HubbleLocalClient:
                 lambda response: parse_int_value("value_flipup", response, 0, 1),
             )
         except HubbleLocalError as err:
-            return self._data(available=False, error=str(err))
+            return self._data(
+                available=False,
+                error=type(err).__name__,
+                transport_error=(
+                    type(err.__cause__ or err).__name__
+                    if isinstance(err, HubbleLocalCannotConnect)
+                    else None
+                ),
+            )
         if all(
             value is None
             for value in (
@@ -402,7 +411,11 @@ class HubbleLocalClient:
         )
 
     def _data(
-        self, *, available: bool, error: str | None = None
+        self,
+        *,
+        available: bool,
+        error: str | None = None,
+        transport_error: str | None = None,
     ) -> HubbleLocalCameraData:
         """Build an immutable coordinator snapshot from cached values."""
         return HubbleLocalCameraData(
@@ -428,6 +441,7 @@ class HubbleLocalClient:
             timezone=self._string_metadata("timezone"),
             motion_area=self._string_metadata("motion_area"),
             error=error,
+            transport_error=transport_error,
         )
 
     async def async_set_video_bitrate(self, value: int) -> None:
@@ -497,7 +511,7 @@ class HubbleLocalClient:
             async with self._request_lock, asyncio.timeout(timeout):
                 reply = await self._async_reply(command, value)
         except (TimeoutError, OSError) as err:
-            raise HubbleLocalCannotConnect(type(err).__name__) from err
+            raise HubbleLocalCannotConnect("Local command connection failed") from err
         if reply.status != 200:
             raise HubbleLocalProtocolError(f"HTTP status {reply.status}")
         return reply.body
