@@ -181,5 +181,27 @@
         "title": "Vidéo locale de la caméra 3667"
       }
     }
+  },
+  "issues": {
+    "identity_review": {
+      "title": "Vérification des identités des caméras recommandée",
+      "description": "Hubble a détecté {confirmed_duplicate_entries} doublons confirmés, {historical_camera_entries} entités caméra historiques sans route vidéo au démarrage, {identity_conflicts} conflits d’identité et {provisional_routes} routes provisoires. {blocked_routes} routes ambiguës ne sont pas exposées. Aucune entité n’a été supprimée. Une panne temporaire du réseau ou du cloud peut expliquer les entrées historiques; vérifiez les diagnostics avant tout nettoyage."
+    },
+    "identity_migration": {
+      "title": "Vérifier la migration des identités des caméras",
+      "description": "{count} mises à jour du registre peuvent unifier des identités historiques sur le même appareil en conservant les identifiants des entités. Vérifiez la liste exacte avant approbation. Aucun appareil ni aucune entité ne sera supprimé.",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Approuver la migration du registre",
+            "description": "Les identifiants internes uniques des {count} entités suivantes seront mis à jour sans changer leurs entity_id, leurs device_id ni leurs réglages :\n\n{entities}\n\nL’intégration sera rechargée, ce qui interrompra brièvement les flux. Le plan sera revérifié au démarrage et ignoré si quelque chose a changé."
+          }
+        },
+        "abort": {
+          "identity_plan_changed": "Le plan de migration a changé ou n’est plus disponible. Vérifiez de nouveau la réparation actuelle.",
+          "identity_reload_failed": "L’intégration n’a pas pu être rechargée. Vérifiez son état avant de réessayer."
+        }
+      }
+    }
   }
 }

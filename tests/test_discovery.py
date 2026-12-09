@@ -32,6 +32,7 @@ def load(name: str):
 
 load("cloud")
 local = load("local")
+load("identity")
 discovery = load("discovery")
 
 
