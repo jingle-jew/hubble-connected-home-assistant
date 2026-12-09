@@ -189,7 +189,6 @@
     },
     "identity_migration": {
       "title": "Review camera identity migration",
-      "description": "{count} registry updates can preserve existing entity IDs while unifying historical identities on the same device. Review the exact entity list before approving. No devices or entities will be deleted.",
       "fix_flow": {
         "step": {
           "confirm": {
