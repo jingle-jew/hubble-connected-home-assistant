@@ -13,9 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.service import async_register_admin_service
 
 from .const import DOMAIN
-from .diagnostic_0864 import select_camera
-from .discovery import ARP_PATH, parse_arp_table
-from .identity import normalize_hardware_mac
+from .diagnostic_0864 import select_camera, select_routes
 
 _LOGGER = logging.getLogger(__name__)
 ACTION = "diagnose_camera"
@@ -48,29 +46,36 @@ def register_diagnostic_action(hass):
             )
         entry, camera = matches[0]
 
-        async def verify_lan(spec, selected):
-            if entry.state is not ConfigEntryState.LOADED:
-                return False
-            try:
-                text = await hass.async_add_executor_job(ARP_PATH.read_text, "utf-8")
-            except OSError:
-                return False
-            mac = normalize_hardware_mac(selected.mac_address)
-            return bool(mac and parse_arp_table(text).get(mac) == spec.host)
-
-        try:
-            report = await entry.runtime_data.diagnostic_0864.run(
-                entry.runtime_data, camera, verify_lan
+        runtime = entry.runtime_data
+        _, binding = select_routes(runtime, camera)
+        alias = runtime.camera_aliases[f"cloud:{camera.registration_id}"]
+        pool = runtime.orbweb_mappings
+        if (
+            binding is None
+            or pool is None
+            or binding.key not in pool.hosts
+            or binding.key in runtime.rtsp_normalization_keys
+            or runtime.camera_routes.get(alias, {}).get("video_backend") != "orbweb_lan"
+            or any(
+                runtime.identity.prefix(host) == runtime.identity.prefix(binding.key)
+                for host in runtime.direct_rtsp_endpoints
             )
+        ):
+            raise ServiceValidationError(
+                "No uniquely selected observable Orbweb video route for this camera."
+            )
+        # No active probes, sockets or new readers. Arm and return immediately.
+        try:
+            report = pool.arm_playback_capture(binding.key, binding.rtsp_port, alias)
         except RuntimeError:
             raise ServiceValidationError(
-                "Diagnostic unavailable or cooling down."
+                "Observation busy or active views present. Close views before arming."
             ) from None
         _LOGGER.info(
-            "0864 diagnostic camera=%s session=%s outcome=%s",
+            "0864 playback observation camera=%s session=%s state=%s",
             report["camera_alias"],
             report["session"],
-            report["outcome"],
+            report["state"],
         )
         return report
 

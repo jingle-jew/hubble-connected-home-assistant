@@ -14,6 +14,7 @@ from .authentication import OrbwebAuthenticationError
 from .framing import OrbwebProtocolError
 from .identity import OrbwebClientIdentity
 from .lan_client import async_open_lan_rtsp_mapping
+from .playback_diagnostic import PlaybackAttempt, PlaybackCapture
 from .port_mapping import (
     DEFAULT_REMOTE_RTSP_PORT,
     LOCAL_CLOSE_TIMEOUT,
@@ -57,10 +58,21 @@ class OrbwebStablePort:
     host = "127.0.0.1"
 
     def __init__(
-        self, upstream_connector: UpstreamConnector, *, camera_alias: str = "unknown"
+        self,
+        upstream_connector: UpstreamConnector,
+        *,
+        camera_alias: str = "unknown",
+        observer_factory: Callable[[], PlaybackAttempt | None] | None = None,
+        observed_connector: Callable[
+            [PlaybackAttempt],
+            Awaitable[tuple[asyncio.StreamReader, asyncio.StreamWriter]],
+        ]
+        | None = None,
     ) -> None:
         self._upstream_connector = upstream_connector
         self._camera_alias = camera_alias
+        self._observer_factory = observer_factory
+        self._observed_connector = observed_connector
         self._server: asyncio.AbstractServer | None = None
         self._client_tasks: set[asyncio.Task[Any]] = set()
         self._writers: set[asyncio.StreamWriter] = set()
@@ -108,18 +120,40 @@ class OrbwebStablePort:
             self._camera_alias,
             len(self._client_tasks),
         )
+        observation = self._observer_factory() if self._observer_factory else None
+        stop_reason = "connection_failed"
         upstream_writer: asyncio.StreamWriter | None = None
         relays: tuple[asyncio.Task[None], ...] = ()
         try:
-            upstream_reader, upstream_writer = await self._upstream_connector()
+            if observation is not None and self._observed_connector is not None:
+                upstream_reader, upstream_writer = await self._observed_connector(
+                    observation
+                )
+            else:
+                upstream_reader, upstream_writer = await self._upstream_connector()
+            stop_reason = "relay_error"
             self._writers.add(upstream_writer)
             relays = (
-                asyncio.create_task(_async_relay(reader, upstream_writer)),
-                asyncio.create_task(_async_relay(upstream_reader, writer)),
+                asyncio.create_task(
+                    _async_relay(reader, upstream_writer, observation, False)
+                ),
+                asyncio.create_task(
+                    _async_relay(upstream_reader, writer, observation, True)
+                ),
             )
             done, _ = await asyncio.wait(relays, return_when=asyncio.FIRST_COMPLETED)
             for relay in done:
                 relay.result()
+            stop_reason = (
+                "both_closed"
+                if len(done) == 2
+                else "client_closed"
+                if relays[0] in done
+                else "upstream_closed"
+            )
+        except asyncio.CancelledError:
+            stop_reason = "cancelled"
+            raise
         except Exception as err:  # noqa: BLE001
             _LOGGER.debug(
                 "Orbweb camera=%s stable_client=failed error=%s",
@@ -127,6 +161,8 @@ class OrbwebStablePort:
                 type(err).__name__,
             )
         finally:
+            if observation is not None:
+                observation.stop(stop_reason)
             for relay in relays:
                 if not relay.done():
                     relay.cancel()
@@ -173,9 +209,13 @@ class OrbwebStablePort:
 async def _async_relay(
     reader: asyncio.StreamReader,
     writer: asyncio.StreamWriter,
+    observation: PlaybackAttempt | None = None,
+    from_camera: bool = False,
 ) -> None:
-    """Copy bytes until either side closes."""
+    """Copy bytes unchanged; optionally inspect the existing TCP stream."""
     while data := await reader.read(64 * 1024):
+        if observation is not None:
+            observation.feed(from_camera, data)
         writer.write(data)
         await writer.drain()
 
@@ -226,6 +266,7 @@ class OrbwebLanMappingPool:
         self._locks = {host: asyncio.Lock() for host in self._target_ids}
         self._stable_locks = {host: asyncio.Lock() for host in self._target_ids}
         self._closed = False
+        self.playback_capture = PlaybackCapture()
 
     def __repr__(self) -> str:
         """Report only a count; camera identifiers are sensitive metadata."""
@@ -345,6 +386,12 @@ class OrbwebLanMappingPool:
             stable_port = OrbwebStablePort(
                 partial(self._async_connect_upstream, host, remote_port),
                 camera_alias=self._camera_aliases[host],
+                observer_factory=partial(
+                    self.playback_capture.begin, host, remote_port
+                ),
+                observed_connector=partial(
+                    self._async_connect_upstream, host, remote_port
+                ),
             )
             await stable_port.async_start()
             if self._closed:
@@ -357,6 +404,7 @@ class OrbwebLanMappingPool:
         self,
         host: str,
         remote_port: int,
+        observation: PlaybackAttempt | None = None,
     ) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
         """Connect a stable client on demand, sharing the pool's camera backoff."""
         alias = self._camera_aliases[host]
@@ -367,6 +415,8 @@ class OrbwebLanMappingPool:
                 raise ConnectionAbortedError("Orbweb mapping pool is closed")
             try:
                 mapping = await self.async_get_mapping(host)
+                if observation is not None:
+                    observation.tunnel_ready()
                 try:
                     connection = await asyncio.open_connection(
                         mapping.host, mapping.local_port(remote_port)
@@ -376,6 +426,8 @@ class OrbwebLanMappingPool:
                     await mapping.async_close()
                     raise
             except ORBWEB_CONNECTION_ERRORS as err:
+                if observation is not None:
+                    observation.tunnel_failed(orbweb_error_scope(err))
                 _LOGGER.debug(
                     "Orbweb camera=%s rtsp_connect=failed attempt=%d remote_port=%d "
                     "error_scope=%s error=%s",
@@ -394,11 +446,23 @@ class OrbwebLanMappingPool:
                         alias,
                         attempt,
                     )
+                if observation is not None:
+                    observation.proxy_connected()
                 return connection
         raise AssertionError("Orbweb reconnect delays must contain an initial attempt")
 
+    def arm_playback_capture(self, key: str, port: int, alias: str):
+        """Observe only new connections to the selected existing route."""
+        if self._closed or key not in self.hosts:
+            raise RuntimeError("Playback route unavailable")
+        stable = self._stable_ports.get((key, port))
+        if stable is not None and stable._client_tasks:
+            raise RuntimeError("Close active camera views before arming")
+        return self.playback_capture.arm(key, port, alias)
+
     async def async_close(self) -> None:
         """Close every owned mapping and reject later stream requests."""
+        self.playback_capture.finish()
         if self._close_task is None:
             self._closed = True
             self._close_task = asyncio.create_task(self._async_close())

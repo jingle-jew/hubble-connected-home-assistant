@@ -9,10 +9,9 @@ from urllib.parse import urljoin
 from go2rtc_client import Go2RtcRestClient
 from homeassistant.components.go2rtc import _DATA_GO2RTC
 from homeassistant.components.go2rtc.const import HA_MANAGED_URL
-from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
-from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 
@@ -66,8 +65,6 @@ from .local import (
 from .manual_orbweb import ManualOrbwebCamera, build_manual_orbweb_camera
 from .migration import (
     MigrationPlan,
-    apply_approved_migration,
-    can_remove_residual_device,
     plan_migration,
     registry_anchors,
     snapshot_registry,
@@ -312,20 +309,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
     rows, devices = snapshot_registry(hass, entry)
     identity = resolve(observations, saved, registry_anchors(rows, devices))
     migration = plan_migration(identity, rows, devices)
-    approved = identity_storage.get("approved_migration")
-    if approved:
-        if apply_approved_migration(hass, entry, migration, approved):
-            identity.retained_ids.clear()
-            identity.blocked_entity_ids.clear()
-            rows, devices = snapshot_registry(hass, entry)
-            migration = plan_migration(identity, rows, devices)
-        else:
-            _LOGGER.warning(
-                "Approved Hubble identity migration no longer matches the registry"
-            )
-        # Approval applies to one exact preview and one setup attempt only.
-        identity_storage.pop("approved_migration", None)
-    if identity.aliases != saved or approved:
+    # Diagnostic 02: retain legacy IDs computed by plan_migration, but never
+    # execute a registry migration (even one previously approved).
+    # Preserve any prior approval on disk for the original build/rollback.
+    migration = MigrationPlan(conflicts=migration.conflicts)
+    if identity.aliases != saved:
         identity_storage["aliases"] = identity.aliases
         await identity_store.async_save(identity_storage)
 
@@ -522,28 +510,15 @@ async def async_remove_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> N
 async def async_remove_config_entry_device(
     hass: HomeAssistant, entry: HubbleConfigEntry, device: dr.DeviceEntry
 ) -> bool:
-    """Authorize HA's manual removal of a verified residual device only."""
-    if entry.state is not ConfigEntryState.LOADED:
-        return False
-    registry = er.async_get(hass)
-    device_registry = dr.async_get(hass)
-    current = device_registry.async_get(device.id)
-    if current is None:
-        return False
-    return can_remove_residual_device(
-        current,
-        entry.entry_id,
-        entry.runtime_data.identity,
-        tuple(dr.async_entries_for_config_entry(device_registry, entry.entry_id)),
-        lambda device_id: er.async_entries_for_device(
-            registry, device_id, include_disabled_entities=True
-        ),
-    )
+    """Diagnostic build: never authorize removal of a registry device."""
+    return False
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bool:
     """Unload a Hubble Connected config entry."""
     await entry.runtime_data.diagnostic_0864.cancel()
+    if entry.runtime_data.orbweb_mappings is not None:
+        entry.runtime_data.orbweb_mappings.playback_capture.finish()
     unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unloaded:
         if entry.runtime_data.rtsp_restream is not None:

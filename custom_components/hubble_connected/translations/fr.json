@@ -189,7 +189,6 @@
     },
     "identity_migration": {
       "title": "Vérifier la migration des identités des caméras",
-      "description": "{count} mises à jour du registre peuvent unifier des identités historiques sur le même appareil en conservant les identifiants des entités. Vérifiez la liste exacte avant approbation. Aucun appareil ni aucune entité ne sera supprimé.",
       "fix_flow": {
         "step": {
           "confirm": {
@@ -206,8 +205,8 @@
   },
   "services": {
     "diagnose_camera": {
-      "name": "Diagnostiquer une caméra 0864",
-      "description": "Diagnostic expérimental en lecture seule des transports HTTP, cloud et RTSP.",
+      "name": "Observer le direct d’une caméra 0864",
+      "description": "Arme une observation RTSP passive de 120 secondes. Ouvrez le direct après le retour de l’action.",
       "fields": {
         "device_id": {
           "name": "Caméra",
