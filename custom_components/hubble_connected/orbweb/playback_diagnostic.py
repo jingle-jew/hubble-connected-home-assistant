@@ -13,7 +13,7 @@ from time import monotonic
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
-BUILD = "0864-diagnostic-02"
+BUILD = "0864-diagnostic-03"
 WINDOW_SECONDS = 120
 ATTEMPT_SECONDS = 35
 MAX_ATTEMPTS = 48
@@ -189,6 +189,28 @@ def _interleaved(transport):
     return (rtp, rtcp) if rtp != rtcp and max(rtp, rtcp) <= 255 else None
 
 
+def _transport_mode(value):
+    """Classify one transport without retaining any header values."""
+    parts = [part.strip().lower() for part in value.split(b";")]
+    interleaved = any(
+        part.split(b"=", 1)[0].strip() == b"interleaved" for part in parts[1:]
+    )
+    if parts[0] == b"rtp/avp/tcp":
+        if _interleaved(value) is not None:
+            return "tcp_interleaved"
+        return "unknown" if interleaved else "tcp_without_interleaving"
+    if parts[0] in {b"rtp/avp", b"rtp/avp/udp"} and not interleaved:
+        return "udp"
+    return "unknown"
+
+
+def _transport_offers(value):
+    """Retain only bounded, distinct categories; never infer quoted lists."""
+    if not value or (b'"' in value and b"," in value):
+        return ["unknown"]
+    return list(dict.fromkeys(_transport_mode(item) for item in value.split(b",")))
+
+
 def _rtp_video(packet, payloads):
     """Check RTP structure and negotiated PT, not merely bytes or an RTCP frame."""
     if len(packet) < 13 or packet[0] >> 6 != 2:
@@ -224,6 +246,8 @@ class PlaybackAttempt:
         self.pending = {}
         self.last_event = None
         self.tracks = {}
+        self.track_source = "no_describe_sdp"
+        self.play_accepted = False
         self.channels = {}
         self.occupied_channels = set()
         self.framers = (Framer(), Framer())
@@ -239,6 +263,11 @@ class PlaybackAttempt:
             "first_video_packet_ms": None,
             "first_video_packet": "not_observable",
             "first_image": "not_observable",
+            "post_play_interleaved": {
+                "frames": 0,
+                "verified_video_rtp": 0,
+                "other_or_unclassified": 0,
+            },
             "last_stage": "reader_connected",
             "stop_reason": None,
             "duration_ms": None,
@@ -319,10 +348,29 @@ class PlaybackAttempt:
             if sum(map(len, self.report["rtsp"].values())) >= MAX_EVENTS:
                 raise ObservationLimit
             if method == "SETUP":
-                track = self.tracks.get(_uri_key(uri))
+                key = _uri_key(uri)
+                track = self.tracks.get(key)
             event = {"request_ms": self.ms(), "status": None, "response_ms": None}
             if method == "SETUP":
-                event["track"] = track[0] if track else "unknown"
+                event.update(
+                    track=track[0] if track else "unknown",
+                    track_match=(
+                        "matched"
+                        if track
+                        else "ambiguous_control_uri"
+                        if key in self.tracks
+                        else "no_usable_control_uri"
+                        if self.track_source == "sdp_parsed"
+                        and (key is None or not self.tracks)
+                        else "unmatched_control_uri"
+                        if self.track_source == "sdp_parsed"
+                        else self.track_source
+                    ),
+                    requested_transport=_transport_offers(
+                        fields.get(b"transport", b"")
+                    ),
+                    selected_transport=None,
+                )
             self.report["rtsp"][method].append(event)
             self.last_event = event
             self.report["last_stage"] = method.lower() + "_sent"
@@ -354,6 +402,7 @@ class PlaybackAttempt:
             return
         if method == "DESCRIBE":
             self.tracks.clear()
+            self.track_source = "no_describe_sdp"
             if (
                 fields.get(b"content-type", b"").split(b";", 1)[0].lower()
                 == b"application/sdp"
@@ -363,12 +412,20 @@ class PlaybackAttempt:
                     or fields.get(b"content-location")
                     or uri
                 )
+                self.track_source = "sdp_parsed"
                 self.tracks = _tracks(
                     body,
                     urljoin(uri.decode("ascii"), base.decode("ascii")).encode("ascii"),
                 )
+        elif method == "PLAY":
+            self.play_accepted = True
         elif method == "SETUP":
             transport = fields.get(b"transport", b"")
+            event["selected_transport"] = (
+                _transport_mode(transport)
+                if transport and b"," not in transport
+                else "unknown"
+            )
             pair = _interleaved(transport)
             if pair is None:
                 if track and track[0] == "video":
@@ -388,11 +445,12 @@ class PlaybackAttempt:
                     self.report["video_transport"] = "not_observable"
 
     def _packet(self, channel, packet):
-        if (
-            self.report["first_video_packet_ms"] is None
-            and channel in self.channels
-            and _rtp_video(packet, self.channels[channel])
-        ):
+        video = channel in self.channels and _rtp_video(packet, self.channels[channel])
+        if self.play_accepted:
+            counts = self.report["post_play_interleaved"]
+            counts["frames"] += 1
+            counts["verified_video_rtp" if video else "other_or_unclassified"] += 1
+        if self.report["first_video_packet_ms"] is None and video:
             self.report["first_video_packet_ms"] = self.ms()
             self.report["first_video_packet"] = "observed"
             self.report["last_stage"] = "video_packet_received"

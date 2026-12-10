@@ -342,7 +342,7 @@ class HubbleDiagnosticsTests(unittest.IsolatedAsyncioTestCase):
         data.orbweb_mappings = SimpleNamespace(hosts={key}, playback_capture=capture)
         result = await diagnostics.async_get_config_entry_diagnostics(hass, entry)
         playback = result["diagnostic_0864_playback"]
-        self.assertEqual(playback["build"], "0864-diagnostic-02")
+        self.assertEqual(playback["build"], "0864-diagnostic-03")
         self.assertEqual(playback["attempts"][0]["outcome"], "tunnel_unavailable")
         self.assertEqual(result["identity_review"], {"historical_camera_entries": 1})
         self.assertEqual(result["cameras"][alias]["registry_entities_now"], 1)

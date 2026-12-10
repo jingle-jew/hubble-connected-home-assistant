@@ -140,6 +140,10 @@ class PlaybackEvidenceTests(unittest.TestCase):
         self.assertEqual(a.report["first_video_packet"], "not_observed")
         self.assertEqual(a.report["first_image"], "not_observable")
         self.assertEqual(
+            a.report["post_play_interleaved"],
+            {"frames": 4, "verified_video_rtp": 0, "other_or_unclassified": 4},
+        )
+        self.assertEqual(
             [e["status"] for e in a.report["rtsp"]["DESCRIBE"]], [401, 200]
         )
         self.assertEqual(
@@ -155,6 +159,7 @@ class PlaybackEvidenceTests(unittest.TestCase):
         a.feed(True, packet[3:])
         a.stop("client_closed")
         self.assertEqual(a.report["outcome"], "video_packet_received")
+        self.assertEqual(a.report["post_play_interleaved"]["verified_video_rtp"], 1)
         self.assertEqual(a.report["first_video_packet"], "observed")
         self.assertIsNotNone(a.report["first_video_packet_ms"])
         self.assertEqual(a.report["first_image"], "not_observable")
@@ -186,6 +191,62 @@ class PlaybackEvidenceTests(unittest.TestCase):
                     a.report["outcome"], "play_accepted_video_unobservable"
                 )
                 self.assertEqual(a.report["first_video_packet"], "not_observable")
+
+    def test_transport_reported_even_when_track_is_unknown(self):
+        a = diag.PlaybackAttempt(1, ALIAS)
+        a.tunnel_ready()
+        a.proxy_connected()
+        a.feed(
+            False,
+            request(
+                "SETUP",
+                1,
+                extra=(
+                    b"Transport: RTP/AVP;unicast;client_port=5678-5679,"
+                    b"RTP/AVP/TCP;interleaved=2-3\r\n"
+                ),
+            ),
+        )
+        a.feed(
+            True,
+            response(
+                1,
+                extra=(b"Transport: RTP/AVP/TCP;interleaved=0-1;source=192.0.2.1\r\n"),
+            ),
+        )
+        a.feed(True, framed(0, rtp(96)))  # Before PLAY; not counted.
+        exchange(a, "PLAY", 2)
+        a.feed(True, framed(0, rtp(96)))
+        a.stop("client_closed")
+        setup = a.report["rtsp"]["SETUP"][0]
+        self.assertEqual(setup["track"], "unknown")
+        self.assertEqual(setup["track_match"], "no_describe_sdp")
+        self.assertEqual(setup["requested_transport"], ["udp", "tcp_interleaved"])
+        self.assertEqual(setup["selected_transport"], "tcp_interleaved")
+        self.assertEqual(
+            a.report["post_play_interleaved"],
+            {"frames": 1, "verified_video_rtp": 0, "other_or_unclassified": 1},
+        )
+        self.assertEqual(a.report["outcome"], "play_accepted_video_unobservable")
+        for private in ("192.0.2.", "5678-5679", "interleaved=0-1", "RTP/AVP"):
+            self.assertNotIn(private, json.dumps(a.report))
+
+    def test_selected_transport_categories_do_not_guess(self):
+        for header, expected in (
+            (b"RTP/AVP;unicast", "udp"),
+            (b"RTP/AVP/UDP;unicast", "udp"),
+            (b"RTP/AVP/TCP;unicast", "tcp_without_interleaving"),
+            (b"RTP/AVP/TCP;interleaved=0-0", "unknown"),
+            (b"RTP/AVP, RTP/AVP/TCP;interleaved=0-1", "unknown"),
+            (b"", "unknown"),
+        ):
+            with self.subTest(header=header):
+                a = diag.PlaybackAttempt(1, ALIAS)
+                headers = b"Transport: " + header + b"\r\n" if header else b""
+                exchange(a, "SETUP", 1, headers=headers)
+                self.assertEqual(
+                    a.report["rtsp"]["SETUP"][0]["selected_transport"], expected
+                )
 
     def test_partial_response_and_bad_framing_are_not_negative_evidence(self):
         a = diag.PlaybackAttempt(1, ALIAS)
@@ -237,7 +298,7 @@ class PassiveCaptureTests(unittest.IsolatedAsyncioTestCase):
         ):
             c = diag.PlaybackCapture()
             result = c.arm("private-key", 6667, ALIAS)
-            self.assertEqual(result["build"], "0864-diagnostic-02")
+            self.assertEqual(result["build"], "0864-diagnostic-03")
             self.assertIsNone(c.begin("other", 6667))
             self.assertIsNone(c.begin("private-key", 80))
             with self.assertRaises(RuntimeError):
