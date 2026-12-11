@@ -102,7 +102,9 @@ class HubbleLocalEntity(CoordinatorEntity[HubbleLocalCoordinator]):
         )
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> DeviceInfo | None:
+        if hasattr(self, "_preserved_device_info"):
+            return self._preserved_device_info
         data = self.coordinator.data.get(self._host)
         spec = self.coordinator.clients[self._host].spec
         return local_camera_device_info(
@@ -126,7 +128,9 @@ class HubbleOrbwebCommandEntity(CoordinatorEntity[HubbleOrbwebCommandCoordinator
         self._registration_id = registration_id
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> DeviceInfo | None:
+        if hasattr(self, "_preserved_device_info"):
+            return self._preserved_device_info
         return cloud_camera_device_info(
             self.coordinator.cameras[self._registration_id],
             getattr(self.coordinator, "identity", None),

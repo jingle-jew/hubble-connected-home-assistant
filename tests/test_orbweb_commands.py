@@ -282,6 +282,25 @@ class HubbleOrbwebCommandClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(commands.HubbleOrbwebCommandProtocolError):
             await client.async_set_night_vision(3)
 
+    async def test_rejects_http_200_with_empty_body(self) -> None:
+        async def handle(_reader, writer) -> None:
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            await writer.wait_closed()
+
+        server = await asyncio.start_server(handle, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = commands.HubbleOrbwebCommandClient(
+            _MappingPool(_StablePort(port)), "camera-key"
+        )
+        try:
+            with self.assertRaises(commands.HubbleOrbwebCommandProtocolError):
+                await client.async_get_wifi_strength()
+        finally:
+            server.close()
+            await server.wait_closed()
+
     async def test_rejects_malformed_getter_response(self) -> None:
         async def handle(_reader, writer) -> None:
             writer.write(

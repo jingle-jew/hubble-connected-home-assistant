@@ -5,6 +5,24 @@ Find your camera's setup method, video path, sensors and controls in the
 It covers the tested 0667, 1667 (MBP167), Luvion Essential Connect 1844,
 3667 and Motorola VM85CONNECT. Check the model and firmware when comparing results.
 
+## New controls and existing installations
+
+New read-only entities require a valid, current response from the camera on
+their own transport. A later successful read can add the entity without a
+restart. Inventory data, empty responses, and temporary errors are not proof.
+
+New controls require evidence of a successful write for the exact model,
+transport, firmware and setting. The historical 1667 and 3667 control reports
+in this repository do not identify the tested firmware precisely enough to
+establish such a profile. Consequently, new installations do not automatically
+add controls until a complete profile is documented. Reads alone do not prove
+write support, and setup does not try writes.
+
+Previously registered controls remain eligible, including disabled ones. The
+integration retains their registered device associations. If the existing
+association cannot be resolved safely, it leaves the registry entry untouched
+rather than assigning it to another device.
+
 ## HubbleClub 7101
 
 GodofGTASA tested firmware `03.60.32` with the registration ID field blank.

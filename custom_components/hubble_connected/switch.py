@@ -20,8 +20,8 @@ from .entity import (
     HubbleLocalEntity,
     HubbleOrbwebCommandEntity,
     entity_unique_id,
-    unique_entities,
 )
+from .entity_admission import setup_admitted_entities
 from .local import HubbleLocalCameraData, HubbleLocalError
 from .orbweb.commands import HubbleOrbwebCommandError
 
@@ -51,7 +51,7 @@ async def async_setup_entry(
             )
             for camera in entry.runtime_data.orbweb_command_cameras
         )
-    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
+    setup_admitted_entities(hass, entry, async_add_entities, entities, "switch")
 
 
 class HubbleLocalSwitch(HubbleLocalEntity, SwitchEntity):

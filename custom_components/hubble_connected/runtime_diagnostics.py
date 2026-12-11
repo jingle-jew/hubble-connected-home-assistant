@@ -35,6 +35,12 @@ class CapabilityObservations:
     def __init__(self) -> None:
         self.latest: dict[tuple[str, str], dict[str, str]] = {}
         self._observed: set[tuple[str, str, str]] = set()
+        self.entity_reasons: dict[tuple[str, str, str, str], str] = {}
+
+    def clear(self) -> None:
+        """Discard observations made before identity resolution."""
+        self.latest.clear()
+        self._observed.clear()
 
     def update(
         self,

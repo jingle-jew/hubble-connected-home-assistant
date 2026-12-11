@@ -81,9 +81,12 @@ class HubbleLocalCoordinator(DataUpdateCoordinator[dict[str, HubbleLocalCameraDa
                     self._aliases[host],
                     data.transport_error or "restored",
                 )
-            unavailable = tuple(values) if data.transport_error is not None else ()
+            # A failed local update can contain values cached by earlier polls.
+            unavailable = tuple(values) if data.error is not None else ()
             for name in unavailable:
                 values[name] = None
+            if values["wifi_connection_state"] not in {"CONNECTED", "DISCONNECTED"}:
+                values["wifi_connection_state"] = None
             self._capabilities.update(
                 self._aliases[host], "local_http", values, unavailable=unavailable
             )
