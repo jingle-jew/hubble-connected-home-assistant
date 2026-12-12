@@ -2,7 +2,56 @@
 
 All notable changes will be documented here.
 
+Release notes follow the [release notes template](.github/release-notes-template.md).
+Record pending changes under Unreleased, then move them into a dated version
+section when preparing a release.
+
 ## Unreleased
+
+### Changed
+
+- Gate new telemetry on per-camera, per-transport getter evidence and restrict
+  new controls to combinations with verified model, transport and firmware.
+  No existing write report identifies all three, so new controls are withheld
+  until a complete report is available. Existing registered entities remain
+  eligible during temporary read failures and retain their registry device.
+
+## 0.1.2-beta.3 - 2026-12-09
+
+### Added
+
+- Persist camera identities across local and cloud discovery routes.
+- Add Home Assistant Repairs for identity review and explicitly approved,
+  non-destructive registry migrations.
+- Allow native removal of confirmed empty residual devices when safe.
+- Correlate anonymized camera, tunnel and request diagnostics and report
+  observed getter availability without treating transient failures as
+  unsupported features.
+- Add model report and model request issue templates.
+
+### Improved
+
+- Isolate individual Orbweb TCP channels so local resets and slow consumers
+  do not unnecessarily terminate shared tunnels.
+- Serialize authenticated mapping setup and renew failed transports with
+  bounded retries and backoff.
+- Recover stale RTSP sources through stable local endpoints.
+- Reject conflicting transport bindings rather than route commands to
+  another camera.
+- Preserve existing entity IDs where verified identity migration permits.
+- Clarify confirmed 7101 video support and experimental 0864 status.
+
+### Fixed
+
+- Correct mutually exclusive Repairs translation fields for Hassfest.
+
+### Upgrade notes
+
+- Back up Home Assistant before upgrading. Review any proposed identity
+  migration under Repairs before confirming; no automatic registry deletion.
+- No experimental 0864 discovery/probe or 7101 telemetry changes are included.
+
+## 0.1.2-beta.2 - 2026-11-23
 
 - Automatically discover model 7101 cameras listed only in Hubble
   subscriptions. Live video depends on an available local video route.

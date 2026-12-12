@@ -16,7 +16,12 @@ from .coordinator import (
     HubbleLocalCoordinator,
     HubbleOrbwebCommandCoordinator,
 )
-from .entity import HubbleLocalEntity, HubbleOrbwebCommandEntity
+from .entity import (
+    HubbleLocalEntity,
+    HubbleOrbwebCommandEntity,
+    entity_unique_id,
+)
+from .entity_admission import setup_admitted_entities
 from .local import HubbleLocalCameraData, HubbleLocalError
 from .orbweb.commands import HubbleOrbwebCommandError
 
@@ -46,7 +51,7 @@ async def async_setup_entry(
             )
             for camera in entry.runtime_data.orbweb_command_cameras
         )
-    async_add_entities(entities)
+    setup_admitted_entities(hass, entry, async_add_entities, entities, "switch")
 
 
 class HubbleLocalSwitch(HubbleLocalEntity, SwitchEntity):
@@ -73,11 +78,12 @@ class HubbleIndicatorLedSwitch(HubbleLocalSwitch):
     """Camera indicator LED control."""
 
     _attr_translation_key = "indicator_led"
+    _value_field = "blink_led"
     _attr_icon = "mdi:led-on"
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:indicator_led"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "indicator_led")
 
     @property
     def is_on(self) -> bool | None:
@@ -103,11 +109,12 @@ class HubbleCeilingMountSwitch(HubbleLocalSwitch):
     """Vertical image flip used when the camera is ceiling-mounted."""
 
     _attr_translation_key = "ceiling_mount"
+    _value_field = "flipup"
     _attr_icon = "mdi:image-flip-vertical"
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:ceiling_mount"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "ceiling_mount")
 
     @property
     def is_on(self) -> bool | None:
@@ -152,7 +159,9 @@ class HubbleOrbwebCeilingMountSwitch(
         registration_id: str,
     ) -> None:
         super().__init__(coordinator, registration_id)
-        self._attr_unique_id = f"cloud:{registration_id}:ceiling_mount"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", "ceiling_mount"
+        )
 
     @property
     def available(self) -> bool:

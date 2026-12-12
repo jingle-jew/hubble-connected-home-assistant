@@ -6,6 +6,7 @@ import importlib.util
 import sys
 import types
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 PACKAGE = "hubble_stream_bindings_test"
@@ -32,6 +33,7 @@ def load(name: str):
 load("const")
 cloud = load("cloud")
 local = load("local")
+load("identity")
 load("discovery")
 manual = load("manual_orbweb")
 rtsp = load("rtsp")
@@ -69,6 +71,59 @@ def camera(
 
 class HubbleStreamBindingTests(unittest.TestCase):
     """Keep Orbweb video independent from optional LAN metadata."""
+
+    def test_two_same_name_and_model_cameras_have_distinct_bindings(self) -> None:
+        first = camera(registration_id="AA0864-first", orbweb_sid="sid-first")
+        second = camera(registration_id="AA0864-second", orbweb_sid="sid-second")
+
+        streams = bindings.build_orbweb_stream_bindings((first, second), (), {}, ())
+        self.assertEqual(
+            [binding.name for binding in streams], [first.name, first.name]
+        )
+        self.assertEqual(
+            [binding.registration_id for binding in streams],
+            [first.registration_id, second.registration_id],
+        )
+        for attribute in ("key", "target_id", "unique_id", "device_identifier"):
+            self.assertEqual(
+                len({getattr(binding, attribute) for binding in streams}), 2
+            )
+
+    def test_command_collision_cannot_overwrite_video_binding(self) -> None:
+        device = camera(registration_id="AA3667-first")
+        streams = bindings.build_orbweb_stream_bindings((device,), (), {}, ())
+        (command,) = bindings.build_orbweb_command_bindings((device,), ())
+        self.assertEqual(
+            bindings.reconcile_orbweb_command_bindings(streams, (command,)),
+            ((command,), frozenset()),
+        )
+        for change in (
+            {"registration_id": "AA3667-second"},
+            {"target_id": "other-target"},
+            {"auth_password": "other-secret"},
+            {"route_host": "192.0.2.77"},
+        ):
+            with self.subTest(field=tuple(change)):
+                self.assertEqual(
+                    bindings.reconcile_orbweb_command_bindings(
+                        streams, (replace(command, **change),)
+                    ),
+                    ((), frozenset({command.key})),
+                )
+
+    def test_explicit_video_association_takes_priority_over_shared_mac(self) -> None:
+        mac = "02:00:00:00:00:01"
+        video = camera(registration_id="AA0864-first", mac_address=mac)
+        command = camera(registration_id="AA3667-second", mac_address=mac)
+        lan = local.HubbleLocalCameraSpec(
+            name=video.name,
+            host="192.0.2.10",
+            cloud_mac=mac,
+            cloud_registration_id=video.registration_id,
+        )
+        (binding,) = bindings.build_orbweb_command_bindings((command,), (lan,))
+        self.assertIsNone(binding.route_host)
+        self.assertEqual(binding.key, f"cloud:{command.registration_id}")
 
     def test_manual_vm85_uses_separate_credentials_without_exposing_them(self) -> None:
         camera = manual.build_manual_orbweb_camera(
@@ -163,8 +218,8 @@ class HubbleStreamBindingTests(unittest.TestCase):
         binding = result[0]
         self.assertEqual(binding.key, spec.host)
         self.assertEqual(binding.route_host, spec.host)
-        self.assertEqual(binding.unique_id, f"{spec.host}:camera")
-        self.assertEqual(binding.device_identifier, f"camera:{spec.host}")
+        self.assertEqual(binding.unique_id, "cloud:registration-1:camera")
+        self.assertEqual(binding.device_identifier, "cloud:registration-1")
 
     def test_direct_rtsp_camera_does_not_get_duplicate_cloud_binding(self) -> None:
         spec = local.HubbleLocalCameraSpec(

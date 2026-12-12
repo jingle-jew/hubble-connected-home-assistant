@@ -47,6 +47,8 @@ class HubbleLocalCameraSpec:
     source: str = "manual"
     cloud_mac: str | None = None
     cloud_registration_id: str | None = None
+    verified_mac: str | None = None
+    identity_conflict: bool = False
 
     @property
     def cloud_3667_id(self) -> str | None:
@@ -81,6 +83,7 @@ class HubbleLocalCameraData:
     timezone: str | None = None
     motion_area: str | None = None
     error: str | None = None
+    transport_error: str | None = None
 
 
 def parse_local_camera_specs(value: str) -> tuple[HubbleLocalCameraSpec, ...]:
@@ -244,7 +247,15 @@ class HubbleLocalClient:
                 lambda response: parse_int_value("value_flipup", response, 0, 1),
             )
         except HubbleLocalError as err:
-            return self._data(available=False, error=str(err))
+            return self._data(
+                available=False,
+                error=type(err).__name__,
+                transport_error=(
+                    type(err.__cause__ or err).__name__
+                    if isinstance(err, HubbleLocalCannotConnect)
+                    else None
+                ),
+            )
         if all(
             value is None
             for value in (
@@ -311,7 +322,11 @@ class HubbleLocalClient:
         )
 
     def _data(
-        self, *, available: bool, error: str | None = None
+        self,
+        *,
+        available: bool,
+        error: str | None = None,
+        transport_error: str | None = None,
     ) -> HubbleLocalCameraData:
         """Build an immutable coordinator snapshot from cached values."""
         return HubbleLocalCameraData(
@@ -337,6 +352,7 @@ class HubbleLocalClient:
             timezone=self._string_metadata("timezone"),
             motion_area=self._string_metadata("motion_area"),
             error=error,
+            transport_error=transport_error,
         )
 
     async def async_set_video_bitrate(self, value: int) -> None:
@@ -425,7 +441,7 @@ class HubbleLocalClient:
                     writer.close()
                     await writer.wait_closed()
         except (TimeoutError, OSError) as err:
-            raise HubbleLocalCannotConnect(str(err)) from err
+            raise HubbleLocalCannotConnect("Local command connection failed") from err
 
         header, separator, body = raw_response.partition(b"\r\n\r\n")
         if not separator:

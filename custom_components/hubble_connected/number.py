@@ -12,7 +12,12 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import HubbleConfigEntry
 from .coordinator import HubbleLocalCoordinator, HubbleOrbwebCommandCoordinator
-from .entity import HubbleLocalEntity, HubbleOrbwebCommandEntity
+from .entity import (
+    HubbleLocalEntity,
+    HubbleOrbwebCommandEntity,
+    entity_unique_id,
+)
+from .entity_admission import setup_admitted_entities
 from .local import IMAGE_LEVEL_MAX, IMAGE_LEVEL_MIN, HubbleLocalError
 from .orbweb.commands import HubbleOrbwebCommandError
 
@@ -44,7 +49,7 @@ async def async_setup_entry(
             )
             for camera in entry.runtime_data.orbweb_command_cameras
         )
-    async_add_entities(entities)
+    setup_admitted_entities(hass, entry, async_add_entities, entities, "number")
 
 
 class HubbleImageNumber(HubbleLocalEntity, NumberEntity):
@@ -55,12 +60,15 @@ class HubbleImageNumber(HubbleLocalEntity, NumberEntity):
     _attr_native_max_value = IMAGE_LEVEL_MAX
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
-    _value_field: str
 
     @property
     def native_value(self) -> float | None:
         data = self.coordinator.data.get(self._host)
-        value = getattr(data, self._value_field) if data is not None else None
+        value = (
+            getattr(data, self._value_field)
+            if data is not None and self._value_field is not None
+            else None
+        )
         return float(value) if value is not None else None
 
     async def _async_set(
@@ -89,7 +97,7 @@ class HubbleBrightnessNumber(HubbleImageNumber):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:brightness_setting"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "brightness_setting")
 
     async def async_set_native_value(self, value: float) -> None:
         await self._async_set(
@@ -108,7 +116,7 @@ class HubbleContrastNumber(HubbleImageNumber):
 
     def __init__(self, coordinator: HubbleLocalCoordinator, host: str) -> None:
         super().__init__(coordinator, host)
-        self._attr_unique_id = f"{host}:contrast_setting"
+        self._attr_unique_id = entity_unique_id(coordinator, host, "contrast_setting")
 
     async def async_set_native_value(self, value: float) -> None:
         await self._async_set(
@@ -135,7 +143,9 @@ class HubbleOrbwebBrightnessNumber(HubbleOrbwebCommandEntity, NumberEntity):
         registration_id: str,
     ) -> None:
         super().__init__(coordinator, registration_id)
-        self._attr_unique_id = f"cloud:{registration_id}:brightness_setting"
+        self._attr_unique_id = entity_unique_id(
+            coordinator, f"cloud:{registration_id}", "brightness_setting"
+        )
 
     @property
     def available(self) -> bool:
