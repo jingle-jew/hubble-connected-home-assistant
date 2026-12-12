@@ -317,6 +317,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: HubbleConfigEntry) -> bo
         identity_storage["aliases"] = identity.aliases
         await identity_store.async_save(identity_storage)
 
+    # The first LAN poll precedes identity resolution; do not reuse evidence
+    # attributed through an association that may have proved ambiguous.
+    capabilities.clear()
+
     # Keep transport keys private and distinct from persistent registry prefixes.
     aliases_by_prefix = {}
     used_aliases = set()

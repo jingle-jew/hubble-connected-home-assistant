@@ -22,8 +22,8 @@ from .entity import (
     HubbleLocalEntity,
     cloud_camera_device_info,
     entity_unique_id,
-    unique_entities,
 )
+from .entity_admission import setup_admitted_entities
 
 
 async def async_setup_entry(
@@ -43,7 +43,7 @@ async def async_setup_entry(
                     HubbleVideoBitrateSensor(coordinator, spec.host),
                 )
             )
-        for spec in entry.runtime_data.image_level_entity_specs:
+        for spec in entry.runtime_data.local_entity_specs:
             entities.extend(
                 (
                     HubbleBrightnessSensor(coordinator, spec.host),
@@ -99,7 +99,7 @@ async def async_setup_entry(
                     ),
                 )
             )
-    async_add_entities(unique_entities(entities, entry.runtime_data.identity))
+    setup_admitted_entities(hass, entry, async_add_entities, entities, "sensor")
 
 
 type HubbleCommandCoordinator = HubbleCloudCoordinator | HubbleOrbwebCommandCoordinator
@@ -137,7 +137,9 @@ class HubbleCommandSensor(CoordinatorEntity[HubbleCommandCoordinator], SensorEnt
         return getattr(data, self._value_field) if data is not None else None
 
     @property
-    def device_info(self) -> DeviceInfo:
+    def device_info(self) -> DeviceInfo | None:
+        if hasattr(self, "_preserved_device_info"):
+            return self._preserved_device_info
         return cloud_camera_device_info(
             self.coordinator.cameras[self._registration_id],
             getattr(self.coordinator, "identity", None),

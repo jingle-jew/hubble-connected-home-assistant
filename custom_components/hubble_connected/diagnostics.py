@@ -109,6 +109,21 @@ async def async_get_config_entry_diagnostics(
                 source,
             ), states in entry.runtime_data.capabilities.latest.items()
         ],
+        "entity_admission": [
+            {
+                "camera_alias": alias,
+                "backend": backend,
+                "platform": platform,
+                "feature": feature,
+                "reason": reason,
+            }
+            for (
+                alias,
+                backend,
+                platform,
+                feature,
+            ), reason in entry.runtime_data.capabilities.entity_reasons.items()
+        ],
         "identity_review": entry.runtime_data.identity_review,
         "manual_orbweb": (
             {
@@ -125,7 +140,7 @@ async def async_get_config_entry_diagnostics(
         "orbweb_lan_camera_count": (
             len(orbweb_mappings.hosts) if orbweb_mappings is not None else 0
         ),
-        "verified_controls": {
+        "control_value_ranges": {
             "ceiling_mount": {"off": 0, "on": 1},
             "indicator_led": {"off": 0, "on": 1},
             "night_vision": {"auto": 0, "on": 1, "off": 2},

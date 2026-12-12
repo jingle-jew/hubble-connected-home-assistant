@@ -11,7 +11,8 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import HubbleConfigEntry
 from .coordinator import HubbleLocalCoordinator
-from .entity import HubbleLocalEntity, entity_unique_id, unique_entities
+from .entity import HubbleLocalEntity, entity_unique_id
+from .entity_admission import setup_admitted_entities
 
 
 async def async_setup_entry(
@@ -23,14 +24,15 @@ async def async_setup_entry(
     coordinator = entry.runtime_data.local_coordinator
     if coordinator is None:
         return
-    async_add_entities(
-        unique_entities(
-            (
-                HubbleConnectivitySensor(coordinator, spec.host)
-                for spec in entry.runtime_data.local_entity_specs
-            ),
-            entry.runtime_data.identity,
-        )
+    setup_admitted_entities(
+        hass,
+        entry,
+        async_add_entities,
+        [
+            HubbleConnectivitySensor(coordinator, spec.host)
+            for spec in entry.runtime_data.local_entity_specs
+        ],
+        "binary_sensor",
     )
 
 

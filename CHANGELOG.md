@@ -8,6 +8,14 @@ section when preparing a release.
 
 ## Unreleased
 
+### Changed
+
+- Gate new telemetry on per-camera, per-transport getter evidence and restrict
+  new controls to combinations with verified model, transport and firmware.
+  No existing write report identifies all three, so new controls are withheld
+  until a complete report is available. Existing registered entities remain
+  eligible during temporary read failures and retain their registry device.
+
 ## 0.1.2-beta.3 - 2026-12-09
 
 ### Added
